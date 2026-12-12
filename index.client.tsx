@@ -356,7 +356,10 @@ function ThreadCard({ reference, workspace, shelf, pending, settledFlag, subagen
       <View style={[s.line, settled && s.lineSettled, { marginRight: 22 }]}>
         <ProjectIcon project={item.project} size={16} />
         <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{project}</Text>
-        {settled ? <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text> : <View style={s.context}>
+        {settled ? <>
+          {subagents && subagentText && <SubagentPill summary={subagents} colors={colors} />}
+          <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text>
+        </> : <View style={s.context}>
           {showHost ? <Icon name="Server" size={12} color={colors.foregroundMuted} /> :
             item.branch ? <Icon name="GitBranch" size={12} color={colors.foregroundMuted} /> : null}
           <Text numberOfLines={1} style={[s.small, s.shrink, { color: colors.foregroundMuted }]}>
