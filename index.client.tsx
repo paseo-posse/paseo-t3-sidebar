@@ -262,7 +262,7 @@ function WorkingTime({ since }: { since: string | null }) {
   const duration = seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
   return <View style={s.status}>
     <ActivityIndicator size={13} color="#469fff" />
-    <Text style={[s.statusLabel, { color: "#469fff", fontVariant: ["tabular-nums"] }]}>Working {duration}</Text>
+    <Text style={[s.statusLabel, { color: "#469fff", fontVariant: ["tabular-nums"] }]}>{duration}</Text>
   </View>;
 }
 
@@ -353,34 +353,37 @@ function ThreadCard({ reference, workspace, shelf, pending, settledFlag, subagen
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
       style={[s.cardBody, !settled && needsInput && s.cardBodyNeedsInput, settled && s.cardBodySettled,
         muted && s.settledMuted]}>
-      <View style={[s.line, settled && s.lineSettled]}>
+      <View style={[s.line, settled && s.lineSettled, { marginRight: 22 }]}>
         <ProjectIcon project={item.project} size={16} />
         <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{project}</Text>
-        {subagents && subagentText && <SubagentPill summary={subagents} colors={colors} />}
-        <View style={{ marginRight: 22 }}>
-          {settled ? <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text> :
-            failed ? <Icon name="CircleX" size={14} color={colors.statusDanger} /> :
-            needsInput ? <View style={s.status}>
-              <Icon name="CircleAlert" size={14} color={colors.statusWarning} />
-              <Text style={[s.statusLabel, { color: colors.statusWarning }]}>Needs input</Text>
-            </View> :
-            working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} /> :
-            done ? <View style={s.status}>
-              <Icon name="CircleCheck" size={14} color={colors.statusSuccess} />
-              <Text style={[s.statusLabel, { color: colors.statusSuccess }]}>Done</Text>
-            </View> :
-            attention ? <Icon name="CircleDot" size={12} color={colors.accent} /> :
-            <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text>}
-        </View>
+        {settled ? <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text> : <View style={s.context}>
+          {showHost ? <Icon name="Server" size={12} color={colors.foregroundMuted} /> :
+            item.branch ? <Icon name="GitBranch" size={12} color={colors.foregroundMuted} /> : null}
+          <Text numberOfLines={1} style={[s.small, s.shrink, { color: colors.foregroundMuted }]}>
+            {showHost ? host : item.branch || item.name}
+          </Text>
+        </View>}
       </View>
       <Text numberOfLines={1} style={[settled ? s.settledTitle : s.title,
         { color: colors.foreground, fontWeight: selected || (!settled && (done || needsInput)) ? "600" : "400" }]}>{title}</Text>
-      {!settled && <View style={[s.line, { minHeight: 16 }]}>
-        {showHost ? <Icon name="Server" size={12} color={colors.foregroundMuted} /> :
-          item.branch ? <Icon name="GitBranch" size={12} color={colors.foregroundMuted} /> : null}
-        <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>
-          {showHost ? host : item.branch || item.name}
-        </Text>
+      {!settled && <View style={[s.line, { minHeight: 18 }]}>
+        {failed ? <View style={s.status}>
+            <Icon name="CircleX" size={14} color={colors.statusDanger} />
+            <Text style={[s.statusLabel, { color: colors.statusDanger }]}>Failed</Text>
+          </View> :
+          needsInput ? <View style={s.status}>
+            <Icon name="CircleAlert" size={14} color={colors.statusWarning} />
+            <Text style={[s.statusLabel, { color: colors.statusWarning }]}>Needs input</Text>
+          </View> :
+          working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} /> :
+          done ? <View style={s.status}>
+            <Icon name="CircleCheck" size={14} color={colors.statusSuccess} />
+            <Text style={[s.statusLabel, { color: colors.statusSuccess }]}>Done</Text>
+          </View> :
+          attention ? <Icon name="CircleDot" size={12} color={colors.accent} /> :
+          <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text>}
+        {subagents && subagentText && <SubagentPill summary={subagents} colors={colors} />}
+        <View style={s.grow} />
         <View accessibilityRole="image" accessibilityLabel={provider}>
           <ProviderIcon provider={provider} hostId={reference.hostId} size={15} color={colors.foregroundMuted} />
         </View>
@@ -891,6 +894,7 @@ const s = StyleSheet.create({
   menuItem: { minHeight: 32, justifyContent: "center", paddingHorizontal: 16 },
   menuInput: { minHeight: 38, marginHorizontal: 16, paddingHorizontal: 8, borderWidth: 1, borderRadius: 6 },
   grow: { flex: 1, minWidth: 0 },
+  shrink: { flexShrink: 1, minWidth: 0 },
   sectionHeader: { flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 10 },
   filterIconButton: { width: 26, height: 26, borderRadius: 6, alignItems: "center", justifyContent: "center" },
   filterIconButtonCompact: { width: 36, height: 36 },
@@ -918,6 +922,8 @@ const s = StyleSheet.create({
   line: { flexDirection: "row", alignItems: "center", minHeight: 20, gap: 6 },
   lineSettled: { minHeight: 18 },
   status: { flexDirection: "row", alignItems: "center", gap: 4 },
+  // Host or branch: keeps its natural width up to half the line, so the project name keeps the rest.
+  context: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, maxWidth: "50%" },
   statusLabel: { fontSize: 12, fontWeight: "600" },
   subagentPill: {
     flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 5, minHeight: 18,
