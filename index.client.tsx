@@ -819,7 +819,7 @@ const s = StyleSheet.create({
   small: { fontSize: 11, lineHeight: 16 },
   action: { position: "absolute", right: 0, top: 3, width: 30, height: 30, alignItems: "center", justifyContent: "center" },
   actionSettled: { top: -1 },
-  toggle: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14 },
+  toggle: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderTopWidth: StyleSheet.hairlineWidth },
   label: { fontSize: 12, fontWeight: "500" },
   sections: { flex: 1, minHeight: 0 },
   inboxScroll: { flex: 1, minHeight: 0, minWidth: 0 },
