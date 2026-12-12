@@ -541,7 +541,7 @@ function ThreadCard({ reference, workspace, shelf, pending, settledFlag, subagen
   const host = hosts.find(entry => entry.serverId === reference.hostId)?.label ?? item.name;
   const action = settledFlag ? "Restore" : "Settle";
   const subagentText = subagentLabel(subagents);
-  // Phones open the menu with a long press. Screen readers expose that through a named action.
+  // Phones open the menu with a long press. Screen readers get a named action, because iOS reads the action name.
   const openNativeMenu = () => {
     if (Platform.OS === "web") return;
     setMenuError("");
@@ -557,8 +557,8 @@ function ThreadCard({ reference, workspace, shelf, pending, settledFlag, subagen
     <Pressable accessibilityRole="button" accessibilityLabel={[title, project, provider, status, subagentText].filter(Boolean).join(", ")}
       accessibilityState={{ selected }} onPress={() => view.navigation.openAgent(reference)}
       onLongPress={openNativeMenu}
-      accessibilityActions={Platform.OS === "web" ? undefined : [{ name: "longpress", label: "Chat actions" }]}
-      onAccessibilityAction={event => { if (event.nativeEvent.actionName === "longpress") openNativeMenu(); }}
+      accessibilityActions={Platform.OS === "web" ? undefined : [{ name: "Chat actions", label: "Chat actions" }]}
+      onAccessibilityAction={event => { if (event.nativeEvent.actionName === "Chat actions") openNativeMenu(); }}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
       style={[s.cardBody, !settled && needsInput && s.cardBodyNeedsInput, settled && s.cardBodySettled,
         compact && (settled ? s.cardBodySettledCompact : s.cardBodyCompact), muted && s.settledMuted]}>
