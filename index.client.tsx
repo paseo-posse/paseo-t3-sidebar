@@ -2,8 +2,8 @@ import * as React from "react";
 import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import {
-  useAgent, useAgents, useHosts, usePaseo, useProject, useProjects, useWorkspace, useWorkspaces,
-  type AgentRef, type PluginClientContext, type PluginSidebarViewProps, type ProjectRef, type WorkspaceRef,
+  getPaseoClient, useAgent, useAgents, useHosts, usePaseo, useProject, useProjects, useWorkspace, useWorkspaces,
+  type AgentRef, type PluginClientContext, type PluginHostSummary, type PluginSidebarViewProps, type ProjectRef, type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { Icon, ProjectIcon, ProviderIcon, copyText } from "@getpaseo/plugin/client/ui";
 import {
@@ -19,9 +19,198 @@ type Shelf = "inbox" | "working" | "settled";
 type ResizableSection = "working" | "settled";
 type Change = (reference: AgentRef, settled: boolean, title: string) => void;
 
-function isWaitingForInput(agent: Pick<PluginAgentSnapshot, "status" | "attentionReason" | "requiresAttention">) {
+const PERMISSION_RETRY_BASE_MS = 1000;
+const PERMISSION_RETRY_MAX_MS = 30000;
+
+type HostClient = ReturnType<typeof getPaseoClient>;
+type AgentUpdate = Parameters<Parameters<HostClient["agents"]["subscribe"]>[0]>[0];
+
+function agentPermissionKey(hostId: string, agentId: string) {
+  return hostId + "\0" + agentId;
+}
+
+function sameStringSet(left: ReadonlySet<string>, right: ReadonlySet<string>) {
+  if (left.size !== right.size) return false;
+  for (const value of left) {
+    if (!right.has(value)) return false;
+  }
+  return true;
+}
+
+// Paseo's daemon tracks tool/command approval prompts in agent.pendingPermissions without setting
+// agent.attentionReason to "permission", and PluginAgentSnapshot omits pendingPermissions.
+// Observe each online host's active agent list to track per-agent pending permissions live.
+function usePendingPermissions(hosts: readonly PluginHostSummary[]): ReadonlySet<string> {
+  const [pendingKeys, setPendingKeys] = React.useState<ReadonlySet<string>>(() => new Set());
+  const pendingByHostRef = React.useRef(new Map<string, Set<string>>());
+  const subscriptionsRef = React.useRef(new Map<string, () => void>());
+
+  const onlineHostIds = React.useMemo(
+    () => hosts.filter(host => host.status === "online").map(host => host.serverId).sort(),
+    [hosts],
+  );
+  const onlineHostKey = onlineHostIds.join("\0");
+
+  const publishPending = React.useCallback(() => {
+    const next = new Set<string>();
+    for (const [hostId, agentIds] of pendingByHostRef.current) {
+      for (const agentId of agentIds) next.add(agentPermissionKey(hostId, agentId));
+    }
+    setPendingKeys(previous => sameStringSet(previous, next) ? previous : next);
+  }, []);
+
+  React.useEffect(() => {
+    const activeSubs = subscriptionsRef.current;
+    const pendingByHost = pendingByHostRef.current;
+    const onlineSet = new Set(onlineHostIds);
+
+    let removedPending = false;
+    for (const [hostId, stop] of activeSubs) {
+      if (onlineSet.has(hostId)) continue;
+      stop();
+      activeSubs.delete(hostId);
+      if (pendingByHost.delete(hostId)) removedPending = true;
+    }
+    if (removedPending) publishPending();
+
+    for (const hostId of onlineHostIds) {
+      if (activeSubs.has(hostId)) continue;
+      let cancelled = false;
+      let retryAttempt = 0;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      let unsubscribe: (() => void) | null = null;
+      let subscription: { release(): Promise<void> } | null = null;
+
+      const replaceHostPending = (nextIds: Set<string>) => {
+        const previous = pendingByHost.get(hostId);
+        if (nextIds.size === 0) {
+          if (!previous || previous.size === 0) return;
+          pendingByHost.delete(hostId);
+        } else {
+          if (previous && sameStringSet(previous, nextIds)) return;
+          pendingByHost.set(hostId, nextIds);
+        }
+        publishPending();
+      };
+
+      const applyAgentUpdate = (update: AgentUpdate) => {
+        const current = pendingByHost.get(hostId);
+        if (update.kind === "remove") {
+          if (!current?.delete(update.agentId)) return;
+          if (current.size === 0) pendingByHost.delete(hostId);
+          publishPending();
+          return;
+        }
+        const hasPending = !update.agent.archivedAt && update.agent.pendingPermissions.length > 0;
+        if (hasPending) {
+          if (current?.has(update.agent.id)) return;
+          const next = current ?? new Set<string>();
+          next.add(update.agent.id);
+          pendingByHost.set(hostId, next);
+          publishPending();
+        } else if (current?.delete(update.agent.id)) {
+          if (current.size === 0) pendingByHost.delete(hostId);
+          publishPending();
+        }
+      };
+
+      const clearCurrent = () => {
+        unsubscribe?.();
+        unsubscribe = null;
+        const currentSub = subscription;
+        subscription = null;
+        void currentSub?.release().catch(() => {});
+      };
+
+      const handleFailure = () => {
+        if (cancelled) return;
+        clearCurrent();
+        if (pendingByHost.delete(hostId)) publishPending();
+        if (retryTimer !== null) return;
+        const delay = Math.min(PERMISSION_RETRY_MAX_MS, PERMISSION_RETRY_BASE_MS * (2 ** retryAttempt));
+        retryAttempt = Math.min(retryAttempt + 1, 5);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (!cancelled) connect();
+        }, delay);
+      };
+
+      const connect = () => {
+        let client: HostClient;
+        try {
+          client = getPaseoClient(hostId);
+        } catch {
+          handleFailure();
+          return;
+        }
+        void client.agents.list({
+          subscribe: {},
+          scope: "active",
+          sort: [{ key: "status_priority", direction: "asc" }],
+          page: { limit: 200 },
+        }).then(result => {
+          if (cancelled) {
+            void result.subscription.release().catch(() => {});
+            return;
+          }
+          subscription = result.subscription;
+          try {
+            unsubscribe = result.subscription.subscribe({
+              snapshot: payload => {
+                if (cancelled) return;
+                retryAttempt = 0;
+                const nextIds = new Set<string>();
+                for (const entry of payload.entries) {
+                  if (!entry.agent.archivedAt && entry.agent.pendingPermissions.length > 0) {
+                    nextIds.add(entry.agent.id);
+                  }
+                }
+                replaceHostPending(nextIds);
+              },
+              update: message => {
+                if (cancelled || message.type !== "agent_update") return;
+                applyAgentUpdate(message.payload);
+              },
+              error: () => {
+                handleFailure();
+              },
+            });
+          } catch {
+            handleFailure();
+          }
+        }).catch(() => {
+          handleFailure();
+        });
+      };
+
+      connect();
+
+      activeSubs.set(hostId, () => {
+        cancelled = true;
+        if (retryTimer !== null) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+        clearCurrent();
+      });
+    }
+  }, [onlineHostKey, publishPending]);
+
+  React.useEffect(() => () => {
+    for (const stop of subscriptionsRef.current.values()) stop();
+    subscriptionsRef.current.clear();
+    pendingByHostRef.current.clear();
+  }, []);
+
+  return pendingKeys;
+}
+
+function isWaitingForInput(
+  agent: Pick<PluginAgentSnapshot, "status" | "attentionReason" | "requiresAttention">,
+  hasPendingPermissions: boolean,
+) {
   if (agent.status === "error" || agent.status === "closed") return false;
-  if (agent.attentionReason === "permission") return true;
+  if (hasPendingPermissions || agent.attentionReason === "permission") return true;
   return (agent.status === "running" || agent.status === "initializing")
     && agent.requiresAttention
     && agent.attentionReason !== "finished"
@@ -39,8 +228,8 @@ const subagentBuckets = [
 type SubagentBucket = typeof subagentBuckets[number]["bucket"];
 type SubagentSummary = Partial<Record<SubagentBucket, number>>;
 
-function subagentBucket(agent: PluginAgentSnapshot): SubagentBucket | "done" {
-  if (isWaitingForInput(agent)) return "needsInput";
+function subagentBucket(agent: PluginAgentSnapshot, hasPendingPermissions: boolean): SubagentBucket | "done" {
+  if (isWaitingForInput(agent, hasPendingPermissions)) return "needsInput";
   // Count only unread errors so a long-dead child does not flag its parent forever.
   if (agent.requiresAttention && agent.attentionReason === "error") return "failed";
   if (agent.status === "running" || agent.status === "initializing") return "running";
@@ -266,14 +455,14 @@ function WorkingTime({ since }: { since: string | null }) {
   </View>;
 }
 
-function ThreadRow({ reference, shelf, pendingSettled, subagents, change, view }: {
+function ThreadRow({ reference, shelf, pendingSettled, subagents, hasPendingPermissions, change, view }: {
   reference: AgentRef; shelf: Shelf; pendingSettled: boolean | undefined; subagents: SubagentSummary | undefined;
-  change: Change; view: Props;
+  hasPendingPermissions: boolean; change: Change; view: Props;
 }) {
   const agent = useAgent(reference);
   if (!agent) return null;
   const failed = agent.status === "error" || agent.attentionReason === "error";
-  const ownNeedsInput = isWaitingForInput(agent);
+  const ownNeedsInput = isWaitingForInput(agent, hasPendingPermissions);
   const done = !ownNeedsInput && agent.status === "idle" && agent.attentionReason === "finished";
   // A subagent alert can show a settled thread outside Settled, so the action follows the stored flag, not the shelf.
   const settledFlag = pendingSettled ?? agent.metadata?.[settledKey] === true;
@@ -518,6 +707,10 @@ function Inbox(view: Props) {
   const { colors } = view.theme;
   React.useEffect(installPopoverStyles, []);
   const paseo = usePaseo();
+  const hosts = useHosts();
+  const pendingPermissions = usePendingPermissions(hosts);
+  const hasPendingPermissions = (hostId: string, agentId: string) =>
+    pendingPermissions.has(agentPermissionKey(hostId, agentId));
   const [scope, setScope] = React.useState<{ key: string; name: string } | null>(null);
   const [picker, setPicker] = React.useState(false);
   const [filterHover, setFilterHover] = React.useState(false);
@@ -572,7 +765,7 @@ function Inbox(view: Props) {
   // useAgents returns refs, so the group key carries each child's parent and state.
   const subagentGroups = useAgents({
     where: agent => hiddenParentKey(agent) !== null,
-    groupBy: agent => hiddenParentKey(agent) + "\u0000" + subagentBucket(agent),
+    groupBy: agent => hiddenParentKey(agent) + "\u0000" + subagentBucket(agent, hasPendingPermissions(agent.hostId, agent.id)),
   });
   // Roll each child up to its top visible ancestor so grandchildren report on the visible row.
   const subagentSummaries = React.useMemo(() => {
@@ -613,7 +806,8 @@ function Inbox(view: Props) {
   const onSettledShelf = (agent: PluginAgentSnapshot) =>
     isSettled(agent.ref.key, agent.metadata?.[settledKey]) && !subagentAlert(agent.ref.key);
   const needsInput = (agent: PluginAgentSnapshot) =>
-    isWaitingForInput(agent) || !!subagentSummaries.get(agent.ref.key)?.needsInput;
+    isWaitingForInput(agent, hasPendingPermissions(agent.hostId, agent.id))
+      || !!subagentSummaries.get(agent.ref.key)?.needsInput;
   const shelves = useAgents({
     where: agent => {
       // Hide background helper agents from all top-level shelves.
@@ -643,7 +837,8 @@ function Inbox(view: Props) {
     groupBy: agent => {
       if (onSettledShelf(agent)) return "settled";
       // The most urgent state across the thread and its subagents decides the shelf.
-      if (isWaitingForInput(agent) || agent.status === "error" || agent.attentionReason === "error"
+      if (isWaitingForInput(agent, hasPendingPermissions(agent.hostId, agent.id))
+        || agent.status === "error" || agent.attentionReason === "error"
         || subagentAlert(agent.ref.key)) return "inbox";
       if (agent.status === "running" || agent.status === "initializing") return "working";
       if (subagentSummaries.get(agent.ref.key)?.running) return "working";
@@ -787,7 +982,8 @@ function Inbox(view: Props) {
   const settledCount = shelves.find(group => group.key === "settled")?.items.length ?? 0;
   const rows = (shelf: Shelf) => shelves.find(group => group.key === shelf)?.items.map(reference =>
     <ThreadRow key={reference.key} reference={reference} shelf={shelf} pendingSettled={pending.get(reference.key)}
-      subagents={subagentSummaries.get(reference.key)} change={change} view={view} />);
+      subagents={subagentSummaries.get(reference.key)}
+      hasPendingPermissions={hasPendingPermissions(reference.hostId, reference.id)} change={change} view={view} />);
 
   return <View testID="thread-inbox-layout" style={s.panel}>
     <View style={[s.sectionHeader, { minHeight: view.layout.compact ? 40 : 32 }]}>
