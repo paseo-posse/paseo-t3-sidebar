@@ -293,7 +293,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, view, title,
   const action = settled ? "Restore" : "Settle";
   return <View ref={cardRef} style={[
     s.card,
-    { backgroundColor: card || selected || hover ? colors.surface2 : "transparent" },
+    { backgroundColor: selected || hover ? colors.surface2 : "transparent" },
     !settled && needsInput && { borderLeftWidth: 3, borderLeftColor: colors.statusWarning },
   ]}>
     <Pressable accessibilityRole="button" accessibilityLabel={[title, project, provider, status].join(", ")}
