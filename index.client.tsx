@@ -28,6 +28,33 @@ function isWaitingForInput(agent: Pick<PluginAgentSnapshot, "status" | "attentio
     && agent.attentionReason !== "error";
 }
 
+// Child states the parent card reports, most urgent first. Follows Paseo's agent state buckets.
+const subagentBuckets = [
+  { bucket: "needsInput", icon: "CircleAlert", label: "need input" },
+  { bucket: "failed", icon: "CircleX", label: "failed" },
+  { bucket: "running", icon: "LoaderCircle", label: "running" },
+  { bucket: "waiting", icon: "Hourglass", label: "waiting" },
+  { bucket: "finished", icon: "CircleCheck", label: "finished" },
+] as const;
+type SubagentBucket = typeof subagentBuckets[number]["bucket"];
+type SubagentSummary = Partial<Record<SubagentBucket, number>>;
+
+function subagentBucket(agent: PluginAgentSnapshot): SubagentBucket | "done" {
+  if (isWaitingForInput(agent)) return "needsInput";
+  // Count only unread errors so a long-dead child does not flag its parent forever.
+  if (agent.requiresAttention && agent.attentionReason === "error") return "failed";
+  if (agent.status === "running" || agent.status === "initializing") return "running";
+  // A finished turn that left shells or monitors running.
+  if (agent.status === "idle" && agent.backgroundWork.count > 0) return "waiting";
+  if (agent.requiresAttention && agent.attentionReason === "finished") return "finished";
+  return "done";
+}
+
+function subagentLabel(summary: SubagentSummary | undefined) {
+  const parts = subagentBuckets.flatMap(({ bucket, label }) => summary?.[bucket] ? [summary[bucket] + " " + label] : []);
+  return parts.length ? "Subagents: " + parts.join(", ") : null;
+}
+
 type DragSnapshot = {
   target: ResizableSection;
   workingShown: boolean;
@@ -239,23 +266,46 @@ function WorkingTime({ since }: { since: string | null }) {
   </View>;
 }
 
-function ThreadRow({ reference, shelf, pending, change, view }: {
-  reference: AgentRef; shelf: Shelf; pending: boolean; change: Change; view: Props;
+function ThreadRow({ reference, shelf, pendingSettled, subagents, change, view }: {
+  reference: AgentRef; shelf: Shelf; pendingSettled: boolean | undefined; subagents: SubagentSummary | undefined;
+  change: Change; view: Props;
 }) {
   const agent = useAgent(reference);
   if (!agent) return null;
   const failed = agent.status === "error" || agent.attentionReason === "error";
-  const needsInput = isWaitingForInput(agent);
-  const done = !needsInput && agent.status === "idle" && agent.attentionReason === "finished";
-  return <ThreadCard reference={reference} workspace={agent.workspace} shelf={shelf} pending={pending}
+  const ownNeedsInput = isWaitingForInput(agent);
+  const done = !ownNeedsInput && agent.status === "idle" && agent.attentionReason === "finished";
+  // A subagent alert can show a settled thread outside Settled, so the action follows the stored flag, not the shelf.
+  const settledFlag = pendingSettled ?? agent.metadata?.[settledKey] === true;
+  return <ThreadCard reference={reference} workspace={agent.workspace} shelf={shelf}
+    pending={pendingSettled !== undefined} settledFlag={settledFlag} subagents={subagents}
     change={change} view={view} title={agent.title || "Untitled thread"} provider={agent.provider}
-    activity={agent.lastActivityAt} failed={failed} needsInput={needsInput} done={done}
-    attention={agent.requiresAttention && !done && !needsInput} />;
+    activity={agent.lastActivityAt} failed={failed} needsInput={ownNeedsInput || !!subagents?.needsInput} done={done}
+    attention={agent.requiresAttention && !done && !ownNeedsInput} />;
 }
 
-function ThreadCard({ reference, workspace, shelf, pending, change, view, title, provider, activity,
-  failed, needsInput, done, attention }: {
-  reference: AgentRef; workspace: WorkspaceRef; shelf: Shelf; pending: boolean; change: Change; view: Props;
+function SubagentPill({ summary, colors }: { summary: SubagentSummary; colors: Colors }) {
+  const tones: Record<SubagentBucket, string> = {
+    needsInput: colors.statusWarning,
+    failed: colors.statusDanger,
+    running: "#469fff",
+    waiting: colors.foregroundMuted,
+    finished: colors.statusSuccess,
+  };
+  return <View accessibilityRole="image" accessibilityLabel={subagentLabel(summary) ?? undefined}
+    style={[s.subagentPill, { borderColor: colors.border }]}>
+    <Icon name="Bot" size={12} color={colors.foregroundMuted} />
+    {subagentBuckets.map(({ bucket, icon }) => summary[bucket] ? <View key={bucket} style={s.subagentCount}>
+      <Icon name={icon} size={11} color={tones[bucket]} />
+      <Text style={[s.subagentCountLabel, { color: tones[bucket] }]}>{summary[bucket]}</Text>
+    </View> : null)}
+  </View>;
+}
+
+function ThreadCard({ reference, workspace, shelf, pending, settledFlag, subagents, change, view, title, provider,
+  activity, failed, needsInput, done, attention }: {
+  reference: AgentRef; workspace: WorkspaceRef; shelf: Shelf; pending: boolean; settledFlag: boolean;
+  subagents: SubagentSummary | undefined; change: Change; view: Props;
   title: string; provider: string; activity: string; failed: boolean; needsInput: boolean; done: boolean; attention: boolean;
 }) {
   const item = useWorkspace(workspace);
@@ -290,13 +340,14 @@ function ThreadCard({ reference, workspace, shelf, pending, change, view, title,
   const status = settled ? "Settled" : failed ? "Failed" : needsInput ? "Needs input" : working ? "Working" : done ? "Done" : attention ? "Needs attention" : age;
   const project = item.projectDisplayName;
   const host = hosts.find(entry => entry.serverId === reference.hostId)?.label ?? item.name;
-  const action = settled ? "Restore" : "Settle";
+  const action = settledFlag ? "Restore" : "Settle";
+  const subagentText = subagentLabel(subagents);
   return <View ref={cardRef} style={[
     s.card,
     { backgroundColor: selected || hover ? colors.surface2 : "transparent" },
     !settled && needsInput && { borderLeftWidth: 3, borderLeftColor: colors.statusWarning },
   ]}>
-    <Pressable accessibilityRole="button" accessibilityLabel={[title, project, provider, status].join(", ")}
+    <Pressable accessibilityRole="button" accessibilityLabel={[title, project, provider, status, subagentText].filter(Boolean).join(", ")}
       accessibilityState={{ selected }} onPress={() => view.navigation.openAgent(reference)}
       onLongPress={() => { if (Platform.OS !== "web") { setMenuError(""); setMenuPage("main"); setMenuOpen(true); } }}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
@@ -305,6 +356,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, view, title,
       <View style={[s.line, settled && s.lineSettled]}>
         <ProjectIcon project={item.project} size={16} />
         <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{project}</Text>
+        {subagents && subagentText && <SubagentPill summary={subagents} colors={colors} />}
         <View style={{ marginRight: 22 }}>
           {settled ? <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text> :
             failed ? <Icon name="CircleX" size={14} color={colors.statusDanger} /> :
@@ -340,8 +392,8 @@ function ThreadCard({ reference, workspace, shelf, pending, change, view, title,
         <View accessibilityViewIsModal style={[s.menu, Platform.OS === "web" ? { position: "absolute", left: menuPosition.left, top: menuPosition.top } : null, { backgroundColor: colors.surface2, borderColor: colors.border }]}>
           {menuPage === "main" && <>
             <Pressable accessibilityRole="button" style={s.menuItem} disabled={pending}
-              onPress={() => { setMenuOpen(false); change(reference, !settled, title); }}>
-              <Text style={{ color: colors.foreground }}>{settled ? "Restore thread" : "Settle thread"}</Text>
+              onPress={() => { setMenuOpen(false); change(reference, !settledFlag, title); }}>
+              <Text style={{ color: colors.foreground }}>{settledFlag ? "Restore thread" : "Settle thread"}</Text>
             </Pressable>
             <Pressable accessibilityRole="button" style={s.menuItem} disabled={menuBusy} onPress={async () => {
               setMenuBusy(true); setMenuError("");
@@ -413,9 +465,9 @@ function ThreadCard({ reference, workspace, shelf, pending, change, view, title,
     </Modal>
     <Pressable accessibilityRole="button" accessibilityLabel={action + " " + title}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
-      disabled={pending} onPress={() => change(reference, !settled, title)}
+      disabled={pending} onPress={() => change(reference, !settledFlag, title)}
       style={[s.action, settled && s.actionSettled, muted && s.settledMuted, pending && { opacity: 0.45 }]}>
-      <Icon name={settled ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
+      <Icon name={settledFlag ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
     </Pressable>
   </View>;
 }
@@ -506,7 +558,56 @@ function Inbox(view: Props) {
     }
     return lookup;
   }, [visibleAgentGroups]);
+  // Subagents whose parent is visible in the same workspace stay off the shelves and report on the parent card.
+  // Cross-workspace and orphaned children stay top-level so they remain reachable.
+  const hiddenParentKey = (agent: PluginAgentSnapshot) =>
+    !agent.background && agent.parentAgent && workspaceByAgent.get(agent.parentAgent.key) === agent.workspace.key
+      ? agent.parentAgent.key : null;
+  // useAgents returns refs, so the group key carries each child's parent and state.
+  const subagentGroups = useAgents({
+    where: agent => hiddenParentKey(agent) !== null,
+    groupBy: agent => hiddenParentKey(agent) + "\u0000" + subagentBucket(agent),
+  });
+  // Roll each child up to its top visible ancestor so grandchildren report on the visible row.
+  const subagentSummaries = React.useMemo(() => {
+    const parentOf = new Map<string, string>();
+    const bucketOf = new Map<string, SubagentBucket>();
+    for (const group of subagentGroups) {
+      const [parentKey, bucketText] = group.key.split("\u0000");
+      const bucket = subagentBuckets.find(entry => entry.bucket === bucketText)?.bucket;
+      for (const child of group.items) {
+        parentOf.set(child.key, parentKey);
+        if (bucket) bucketOf.set(child.key, bucket);
+      }
+    }
+    const summaries = new Map<string, SubagentSummary>();
+    for (const [childKey, bucket] of bucketOf) {
+      // The seen set stops the walk if parent links ever form a loop.
+      const seen = new Set<string>();
+      let root = childKey;
+      let parent = parentOf.get(root);
+      while (parent !== undefined && !seen.has(parent)) {
+        seen.add(root);
+        root = parent;
+        parent = parentOf.get(root);
+      }
+      const summary = summaries.get(root) ?? {};
+      summary[bucket] = (summary[bucket] ?? 0) + 1;
+      summaries.set(root, summary);
+    }
+    return summaries;
+  }, [subagentGroups]);
   const isSettled = (key: string, stored: unknown) => pending.get(key) ?? (stored === true);
+  // A child that needs input or has an unread error keeps its parent out of the collapsed Settled shelf.
+  // The stored settle flag does not change.
+  const subagentAlert = (key: string) => {
+    const summary = subagentSummaries.get(key);
+    return !!summary?.needsInput || !!summary?.failed;
+  };
+  const onSettledShelf = (agent: PluginAgentSnapshot) =>
+    isSettled(agent.ref.key, agent.metadata?.[settledKey]) && !subagentAlert(agent.ref.key);
+  const needsInput = (agent: PluginAgentSnapshot) =>
+    isWaitingForInput(agent) || !!subagentSummaries.get(agent.ref.key)?.needsInput;
   const shelves = useAgents({
     where: agent => {
       // Hide background helper agents from all top-level shelves.
@@ -514,29 +615,32 @@ function Inbox(view: Props) {
       // Check workspace visibility so threads in background workspaces stay hidden from every shelf.
       const projectKey = projectByWorkspace.get(agent.workspace.key);
       if (projectKey === undefined) return false;
-      // Hide subagents whose parent is visible in the same workspace; keep cross-workspace and orphaned children reachable.
-      if (agent.parentAgent && workspaceByAgent.get(agent.parentAgent.key) === agent.workspace.key) return false;
+      if (hiddenParentKey(agent) !== null) return false;
       // Scope Inbox, Working, and Settled to the selected project.
       return !selectedProject || projectKey === selectedProject.key;
     },
     orderBy: (left, right) => {
       // Compare settled and active threads separately so each shelf can use its own order.
-      const leftSettled = isSettled(left.ref.key, left.metadata?.[settledKey]);
-      const rightSettled = isSettled(right.ref.key, right.metadata?.[settledKey]);
+      const leftSettled = onSettledShelf(left);
+      const rightSettled = onSettledShelf(right);
       if (leftSettled !== rightSettled) return Number(leftSettled) - Number(rightSettled);
       // Order settled threads by recent activity and ignore workspace pins.
       if (leftSettled) {
         return right.lastActivityAt.localeCompare(left.lastActivityAt)
           || right.createdAt.localeCompare(left.createdAt);
       }
-      const inputOrder = Number(isWaitingForInput(right)) - Number(isWaitingForInput(left));
+      const inputOrder = Number(needsInput(right)) - Number(needsInput(left));
       if (inputOrder) return inputOrder;
       const pinOrder = Number(pinnedKeys.has(right.workspace.key)) - Number(pinnedKeys.has(left.workspace.key));
       return pinOrder || right.createdAt.localeCompare(left.createdAt);
     },
     groupBy: agent => {
-      if (isSettled(agent.ref.key, agent.metadata?.[settledKey])) return "settled";
-      if (!isWaitingForInput(agent) && agent.attentionReason !== "error" && (agent.status === "running" || agent.status === "initializing")) return "working";
+      if (onSettledShelf(agent)) return "settled";
+      // The most urgent state across the thread and its subagents decides the shelf.
+      if (isWaitingForInput(agent) || agent.status === "error" || agent.attentionReason === "error"
+        || subagentAlert(agent.ref.key)) return "inbox";
+      if (agent.status === "running" || agent.status === "initializing") return "working";
+      if (subagentSummaries.get(agent.ref.key)?.running) return "working";
       return "inbox";
     },
   });
@@ -676,7 +780,8 @@ function Inbox(view: Props) {
   );
   const settledCount = shelves.find(group => group.key === "settled")?.items.length ?? 0;
   const rows = (shelf: Shelf) => shelves.find(group => group.key === shelf)?.items.map(reference =>
-    <ThreadRow key={reference.key} reference={reference} shelf={shelf} pending={pending.has(reference.key)} change={change} view={view} />);
+    <ThreadRow key={reference.key} reference={reference} shelf={shelf} pendingSettled={pending.get(reference.key)}
+      subagents={subagentSummaries.get(reference.key)} change={change} view={view} />);
 
   return <View testID="thread-inbox-layout" style={s.panel}>
     <View style={[s.sectionHeader, { minHeight: view.layout.compact ? 40 : 32 }]}>
@@ -814,6 +919,12 @@ const s = StyleSheet.create({
   lineSettled: { minHeight: 18 },
   status: { flexDirection: "row", alignItems: "center", gap: 4 },
   statusLabel: { fontSize: 12, fontWeight: "600" },
+  subagentPill: {
+    flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 5, minHeight: 18,
+    borderRadius: 9, borderWidth: StyleSheet.hairlineWidth,
+  },
+  subagentCount: { flexDirection: "row", alignItems: "center", gap: 2 },
+  subagentCountLabel: { fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] },
   title: { fontSize: 14, lineHeight: 20, marginVertical: 2 },
   settledTitle: { fontSize: 13, lineHeight: 18, marginTop: 1 },
   small: { fontSize: 11, lineHeight: 16 },
