@@ -16,11 +16,12 @@ const MIN_SECTION_HEIGHT = 56;
 // On compact layouts Paseo floats Search, Settings, More and New workspace over the sidebar's bottom edge,
 // over a scrim, and lets the sidebar run under the system navigation area. Its own list reserves
 // safe area + 12 gap + 48 control + 48 scrim at its end, but plugin views get no inset and no safe-area
-// access, so the panel reserves the same room with an estimated safe area: the iOS home indicator, or the
-// Android 3-button navigation bar (gesture navigation is shorter).
+// access, so the panel reserves that room with an estimated safe area: the iOS home indicator, or the
+// Android 3-button navigation bar (gesture navigation is shorter). The shelf bars sit 12 above the controls
+// instead of clearing the whole scrim; the scrim ignores touches, so they stay tappable.
 // TODO: Use a host-provided inset when PluginSidebarViewProps supplies one.
 const ESTIMATED_BOTTOM_SAFE_AREA = Platform.select({ ios: 34, android: 48, default: 0 });
-const COMPACT_FLOATING_CONTROLS_CLEARANCE = ESTIMATED_BOTTOM_SAFE_AREA + 12 + 48 + 48;
+const COMPACT_FLOATING_CONTROLS_CLEARANCE = ESTIMATED_BOTTOM_SAFE_AREA + 12 + 48 + 12;
 type Props = PluginSidebarViewProps;
 type Colors = Props["theme"]["colors"];
 type Shelf = "inbox" | "working" | "settled";
