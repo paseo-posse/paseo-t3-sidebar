@@ -217,9 +217,7 @@ function SectionResizeHandle({ label, colors, onStart, onMove, onEnd, onReset, o
     <View ref={handleRef} style={s.resizeHitArea}>
       <View style={[
         s.resizeLine,
-        visualState === "idle"
-          ? { backgroundColor: colors.border }
-          : { height: 2, backgroundColor: colors.accent, opacity: visualState === "dragging" ? 1 : 0.6 },
+        visualState !== "idle" && { backgroundColor: colors.accent, opacity: visualState === "dragging" ? 1 : 0.6 },
       ]} />
     </View>
   </View>;
@@ -821,13 +819,13 @@ const s = StyleSheet.create({
   small: { fontSize: 11, lineHeight: 16 },
   action: { position: "absolute", right: 0, top: 3, width: 30, height: 30, alignItems: "center", justifyContent: "center" },
   actionSettled: { top: -1 },
-  toggle: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14 },
+  toggle: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderTopWidth: StyleSheet.hairlineWidth },
   label: { fontSize: 12, fontWeight: "500" },
   sections: { flex: 1, minHeight: 0 },
   inboxScroll: { flex: 1, minHeight: 0, minWidth: 0 },
   resizeAnchor: { height: 0, zIndex: 10, overflow: "visible" },
   resizeHitArea: { position: "absolute", top: -4, left: 0, right: 0, height: 9, justifyContent: "center" },
-  resizeLine: { height: StyleSheet.hairlineWidth },
+  resizeLine: { height: 2, backgroundColor: "transparent" },
   drawer: { flexGrow: 0, maxHeight: "40%" },
   drawerAuto: { flexGrow: 0 },
   drawerFixed: { flexGrow: 0, flexShrink: 0 },
