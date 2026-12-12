@@ -13,6 +13,14 @@ import {
 
 const settledKey = "thread-inbox.settled";
 const MIN_SECTION_HEIGHT = 56;
+// On compact layouts Paseo floats Search, Settings, More and New workspace over the sidebar's bottom edge,
+// over a scrim, and lets the sidebar run under the system navigation area. Its own list reserves
+// safe area + 12 gap + 48 control + 48 scrim at its end, but plugin views get no inset and no safe-area
+// access, so the panel reserves the same room with an estimated safe area: the iOS home indicator, or the
+// Android 3-button navigation bar (gesture navigation is shorter).
+// TODO: Use a host-provided inset when PluginSidebarViewProps supplies one.
+const ESTIMATED_BOTTOM_SAFE_AREA = Platform.select({ ios: 34, android: 48, default: 0 });
+const COMPACT_FLOATING_CONTROLS_CLEARANCE = ESTIMATED_BOTTOM_SAFE_AREA + 12 + 48 + 48;
 type Props = PluginSidebarViewProps;
 type Colors = Props["theme"]["colors"];
 type Shelf = "inbox" | "working" | "settled";
@@ -985,7 +993,8 @@ function Inbox(view: Props) {
       subagents={subagentSummaries.get(reference.key)}
       hasPendingPermissions={hasPendingPermissions(reference.hostId, reference.id)} change={change} view={view} />);
 
-  return <View testID="thread-inbox-layout" style={s.panel}>
+  return <View testID="thread-inbox-layout"
+    style={[s.panel, view.layout.compact && { paddingBottom: COMPACT_FLOATING_CONTROLS_CLEARANCE }]}>
     <View style={[s.sectionHeader, { minHeight: view.layout.compact ? 40 : 32 }]}>
       <Text style={[s.label, s.grow, { color: colors.foregroundMuted }]}>Inbox</Text>
       {selectedProject && scope ? <View ref={filterRef} style={[s.filterChip, { backgroundColor: colors.surface2, borderColor: colors.border }]}>
@@ -1048,7 +1057,8 @@ function Inbox(view: Props) {
     </Modal>
     <View style={s.sections} onLayout={event => setSectionsHeight(event.nativeEvent.layout.height)}>
       <ScrollView
-        style={s.inboxScroll}
+        // On short compact screens the drawers shrink before the Inbox list drops below one row.
+        style={[s.inboxScroll, view.layout.compact && { minHeight: MIN_SECTION_HEIGHT }]}
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
         onLayout={event => { measuredHeightsRef.current.inbox = event.nativeEvent.layout.height; }}
@@ -1142,7 +1152,7 @@ const s = StyleSheet.create({
   resizeAnchor: { height: 0, zIndex: 10, overflow: "visible" },
   resizeHitArea: { position: "absolute", top: -4, left: 0, right: 0, height: 9, justifyContent: "center" },
   resizeLine: { height: 2, backgroundColor: "transparent" },
-  drawer: { flexGrow: 0, maxHeight: "40%" },
+  drawer: { flexGrow: 0, flexShrink: 1, maxHeight: "40%" },
   drawerAuto: { flexGrow: 0 },
   drawerFixed: { flexGrow: 0, flexShrink: 0 },
   message: { padding: 8, fontSize: 12 },
