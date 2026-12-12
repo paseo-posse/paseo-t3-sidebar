@@ -1057,7 +1057,8 @@ function Inbox(view: Props) {
     </Modal>
     <View style={s.sections} onLayout={event => setSectionsHeight(event.nativeEvent.layout.height)}>
       <ScrollView
-        style={s.inboxScroll}
+        // On short compact screens the drawers shrink before the Inbox list drops below one row.
+        style={[s.inboxScroll, view.layout.compact && { minHeight: MIN_SECTION_HEIGHT }]}
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
         onLayout={event => { measuredHeightsRef.current.inbox = event.nativeEvent.layout.height; }}
@@ -1151,7 +1152,7 @@ const s = StyleSheet.create({
   resizeAnchor: { height: 0, zIndex: 10, overflow: "visible" },
   resizeHitArea: { position: "absolute", top: -4, left: 0, right: 0, height: 9, justifyContent: "center" },
   resizeLine: { height: 2, backgroundColor: "transparent" },
-  drawer: { flexGrow: 0, maxHeight: "40%" },
+  drawer: { flexGrow: 0, flexShrink: 1, maxHeight: "40%" },
   drawerAuto: { flexGrow: 0 },
   drawerFixed: { flexGrow: 0, flexShrink: 0 },
   message: { padding: 8, fontSize: 12 },
