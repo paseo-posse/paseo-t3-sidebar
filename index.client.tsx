@@ -283,7 +283,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, view, title,
   const working = shelf === "working";
   const settled = shelf === "settled";
   const muted = settled && !selected && !hover;
-  const card = !settled && (working || done || needsInput);
+  const showHost = !settled && (working || done || needsInput);
   const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(activity)) / 60000));
   const age = !Number.isFinite(minutes) ? "" : minutes < 1 ? "now" : minutes < 60 ? minutes + "m" :
     minutes < 1440 ? Math.floor(minutes / 60) + "h" : Math.floor(minutes / 1440) + "d";
@@ -324,10 +324,10 @@ function ThreadCard({ reference, workspace, shelf, pending, change, view, title,
       <Text numberOfLines={1} style={[settled ? s.settledTitle : s.title,
         { color: colors.foreground, fontWeight: selected || (!settled && (done || needsInput)) ? "600" : "400" }]}>{title}</Text>
       {!settled && <View style={[s.line, { minHeight: 16 }]}>
-        {card ? <Icon name="Server" size={12} color={colors.foregroundMuted} /> :
+        {showHost ? <Icon name="Server" size={12} color={colors.foregroundMuted} /> :
           item.branch ? <Icon name="GitBranch" size={12} color={colors.foregroundMuted} /> : null}
         <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>
-          {card ? host : item.branch || item.name}
+          {showHost ? host : item.branch || item.name}
         </Text>
         <View accessibilityRole="image" accessibilityLabel={provider}>
           <ProviderIcon provider={provider} hostId={reference.hostId} size={15} color={colors.foregroundMuted} />
