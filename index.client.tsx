@@ -14,10 +14,6 @@ import {
 
 const settledKey = "thread-inbox.settled";
 const MIN_SECTION_HEIGHT = 56;
-// On compact layouts Paseo floats Search, Settings, More and New workspace over the sidebar's bottom edge.
-// From Paseo 0.21.2 the host ends plugin views at the top of those controls, so the panel only adds the
-// 12 gap that separates the shelf bars from the controls.
-const COMPACT_FLOATING_CONTROLS_GAP = 12;
 type Props = PluginSidebarViewProps;
 type Colors = Props["theme"]["colors"];
 type Shelf = "inbox" | "working" | "settled";
@@ -1090,7 +1086,7 @@ function Inbox(view: Props) {
       hasPendingPermissions={hasPendingPermissions(reference.hostId, reference.id)} change={change} view={view} />);
 
   return <View testID="thread-inbox-layout"
-    style={[s.panel, view.layout.compact && { paddingBottom: COMPACT_FLOATING_CONTROLS_GAP }]}>
+    style={[s.panel, view.layout.compact && s.panelCompact]}>
     <View style={[s.sectionHeader, { minHeight: view.layout.compact ? 40 : 32 }]}>
       <View accessibilityRole="tablist" style={[s.segment, { backgroundColor: colors.surface0, borderColor: colors.border }]}>
         {(["chats", "workspaces"] as const).map(option => <Pressable key={option} accessibilityRole="tab"
@@ -1202,6 +1198,8 @@ function Inbox(view: Props) {
 
 const s = StyleSheet.create({
   panel: { flex: 1, minHeight: 0 },
+  // Paseo ends plugin views at the top of its phone controls; keep the Settled bar 12 above them.
+  panelCompact: { paddingBottom: 12 },
   menuBackdrop: { flex: 1, justifyContent: "center", padding: 8 },
   menuDismiss: { ...StyleSheet.absoluteFillObject },
   menu: { width: 216, alignSelf: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingVertical: 6 },
