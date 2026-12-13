@@ -3,7 +3,7 @@
   "name": "T3-Sidebar",
   "description": "Organize Paseo chats in an inbox with project filtering, working, and settled sections.",
   "requirements": {
-    "paseo": ">=0.21.0"
+    "paseo": ">=0.21.2"
   },
   "media": [
     "assets/sidebar.png"
