@@ -1,6 +1,8 @@
 T3-Sidebar displays Paseo chats in an inbox sidebar with project filtering, a working section, and a settled section.
 
-Use the Chats / Workspaces toggle to show one row per chat or one row per workspace. A workspace row shows the most urgent state of its chats. Selecting it opens the chat in that state. When chats or their subagents need input, it opens the agent that asked, or of several, the one with the oldest last activity. That is usually the one that has waited longest. Settling a workspace row settles all of its chats.
+The Chats list shows every chat, including subagents. Agents started as background agents stay hidden. A settled chat that needs input or has an unread error shows outside Settled until you handle it.
+
+Use the Chats / Workspaces toggle to show one row per chat or one row per workspace. A workspace row shows the most urgent state of its chats. Selecting it opens the chat in that state. When chats need input, it opens the chat that asked, or of several, the one with the oldest last activity. That is usually the one that has waited longest. Settling a workspace row settles all of its chats.
 
 Use the checkmark on a chat to settle it. Settled chats remain accessible in the Settled section and can be restored. The sidebar shows provider icons, project names and agent status.
 
