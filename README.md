@@ -16,7 +16,7 @@ The checkmark settles a chat. Restore it from the Settled section. The Settled l
 
 The Chats list shows every chat, including subagents. Agents started as background agents stay hidden. A settled chat that needs input or has an unread error shows outside Settled until you handle it.
 
-Use the Chats / Workspaces toggle in the header to switch between one row per chat and one row per workspace. A workspace row shows the most urgent state of its chats and its diff. Selecting a workspace row opens the chat in that state. When chats need input, it opens the chat that asked, or of several, the one with the oldest last activity. That is usually the one that has waited longest. Settling a workspace settles all of its chats. A new chat in a settled workspace moves the workspace back out of Settled.
+Use the Chats / Workspaces toggle in the header to switch between one row per chat and one row per workspace. A workspace row shows the most urgent state of its chats and its diff. Selecting a workspace row opens the chat in that state. When chats need input, it opens the chat that asked, or of several, the one with the oldest last activity. That is usually the one that has waited longest. Settling a workspace settles all of its chats. If that workspace is open, the project's New workspace screen opens. A new chat in a settled workspace moves the workspace back out of Settled.
 
 On desktop, right-click a chat for actions including settling, copying its workspace path, renaming or pinning its workspace, editing workspace labels, and archiving its workspace. Workspace actions affect all chats in that workspace. Left-click opens the chat. Workspace rows have the same menu. Their settle action settles every chat in the workspace.
 

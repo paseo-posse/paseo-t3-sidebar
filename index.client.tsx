@@ -27,7 +27,8 @@ type Props = PluginSidebarViewProps;
 type Colors = Props["theme"]["colors"];
 type Shelf = "inbox" | "working" | "settled";
 type ResizableSection = "working" | "settled";
-type Change = (reference: AgentRef, settled: boolean, title: string) => void;
+// Resolves to true when the settle flag was stored.
+type Change = (reference: AgentRef, settled: boolean, title: string) => Promise<boolean>;
 // A chat's state, most urgent first. The Chats shelves and the Workspaces rows both use it.
 // A workspace row shows the most urgent state of its chats, and is settled only when all of its chats are.
 const chatStates = ["needsInput", "failed", "working", "done", "idle", "settled"] as const;
@@ -663,17 +664,19 @@ function ThreadCard({ reference, workspace, shelf, pending, settledFlag, change,
 
 // One line per workspace: name, diff, and the most urgent state of its chats.
 function WorkspaceCard({ row, pending, settleWorkspace, view }: {
-  row: WorkspaceRow; pending: boolean; settleWorkspace: (row: WorkspaceRow, settled: boolean, title: string) => void; view: Props;
+  row: WorkspaceRow; pending: boolean; settleWorkspace: (row: WorkspaceRow, settled: boolean, title: string) => Promise<boolean>; view: Props;
 }) {
   const item = useWorkspace(row.reference);
   const targetTitle = useAgent(row.target, agent => agent.title || "Untitled thread");
   const [hover, setHover] = React.useState(false);
   const cardRef = React.useRef<any>(null);
   const menu = useCardMenu(cardRef, item !== null);
+  const selectedNow = React.useRef(false);
   if (!item) return null;
   const { colors } = view.theme;
   const compact = view.layout.compact;
   const selected = view.active.workspace?.key === row.reference.key;
+  selectedNow.current = selected;
   const settled = row.state === "settled";
   const muted = settled && !selected && !hover;
   const needsInput = row.state === "needsInput";
@@ -682,6 +685,13 @@ function WorkspaceCard({ row, pending, settleWorkspace, view }: {
   // Restore only when every chat carries the settle flag. Otherwise settle the chats that lack it.
   const settledFlag = row.chats.every(chat => chat.settled);
   const action = settledFlag ? "Restore" : "Settle";
+  // Settling the open workspace leaves it. Paseo has no command to close a workspace screen, so the project's
+  // New workspace screen opens instead. This waits for the settle, so a failed settle keeps the workspace and
+  // its error in view. selectedNow is read after the wait, because the user can open another workspace meanwhile.
+  const toggleSettled = async () => {
+    const stored = await settleWorkspace(row, !settledFlag, title);
+    if (stored && !settledFlag && selectedNow.current) view.navigation.openProject(item.project);
+  };
   const diff = item.diffStat && (item.diffStat.additions > 0 || item.diffStat.deletions > 0) ? item.diffStat : null;
   const statusText = { settled: "Settled", needsInput: "Needs input", failed: "Failed", working: "Working", done: "Done", idle: age }[row.state];
   const chatText = row.chats.length === 1 ? "1 chat" : row.chats.length + " chats";
@@ -719,11 +729,11 @@ function WorkspaceCard({ row, pending, settleWorkspace, view }: {
     </Pressable>
     <WorkspaceMenu key={menu.key} menu={menu} label="workspace menu" workspace={row.reference} item={item} view={view} settle={{
       label: (settledFlag ? "Restore workspace, " : "Settle workspace, ") + chatText, disabled: pending,
-      run: () => settleWorkspace(row, !settledFlag, title),
+      run: toggleSettled,
     }} />
     <Pressable accessibilityRole="button" accessibilityLabel={action + " " + title}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
-      disabled={pending} onPress={() => settleWorkspace(row, !settledFlag, title)}
+      disabled={pending} onPress={toggleSettled}
       style={[s.action, s.rowAction, compact && s.actionCompact, muted && s.settledMuted, pending && { opacity: 0.45 }]}>
       <Icon name={settledFlag ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
     </Pressable>
@@ -949,15 +959,17 @@ function Inbox(view: Props) {
   }
 
   const change: Change = async (agent, settled, title) => {
-    if (locks.current.has(agent.key)) return;
+    if (locks.current.has(agent.key)) return false;
     locks.current.add(agent.key);
     setPending(previous => new Map(previous).set(agent.key, settled));
     setError("");
     try {
       await paseo.agents.ref(agent).setMetadata({ [settledKey]: settled || null });
+      return true;
     } catch (cause) {
       setError("Could not " + (settled ? "settle " : "restore ") + title + ". " +
         (cause instanceof Error ? cause.message : String(cause)));
+      return false;
     } finally {
       locks.current.delete(agent.key);
       setPending(previous => {
@@ -969,10 +981,10 @@ function Inbox(view: Props) {
   };
 
   // Restore clears the flag on every chat. Settle sets it only on the chats that lack it.
-  const settleWorkspace = (row: WorkspaceRow, settled: boolean, title: string) => {
-    for (const chat of row.chats) {
-      if (chat.settled !== settled) change(chat.reference, settled, title);
-    }
+  const settleWorkspace = async (row: WorkspaceRow, settled: boolean, title: string) => {
+    const results = await Promise.all(row.chats.filter(chat => chat.settled !== settled)
+      .map(chat => change(chat.reference, settled, title)));
+    return results.every(Boolean);
   };
 
   const shelfCount = (shelf: Shelf) => mode === "workspaces" ? workspaceShelves[shelf].length
