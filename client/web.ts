@@ -220,3 +220,25 @@ export function attachVerticalResizeHandle(
     element.removeEventListener("keydown", onKeyDown);
   };
 }
+
+const SIDEBAR_MODE_KEY = "thread-inbox.mode.v1";
+
+export type SidebarMode = "chats" | "workspaces";
+
+export function loadSidebarMode(): SidebarMode {
+  if (Platform.OS !== "web" || typeof localStorage === "undefined") return "chats";
+  try {
+    return localStorage.getItem(SIDEBAR_MODE_KEY) === "workspaces" ? "workspaces" : "chats";
+  } catch {
+    return "chats";
+  }
+}
+
+export function saveSidebarMode(mode: SidebarMode): void {
+  if (Platform.OS !== "web" || typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(SIDEBAR_MODE_KEY, mode);
+  } catch {
+    // Keep the choice for this session when storage is unavailable.
+  }
+}

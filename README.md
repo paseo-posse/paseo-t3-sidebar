@@ -14,7 +14,9 @@ Install from this repository with `paseo plugin install git:safouane2de-del/pase
 
 The checkmark settles a chat. Restore it from the Settled section. The Settled list and count follow the project filter.
 
-On desktop, right-click a chat for actions including settling, copying its workspace path, renaming or pinning its workspace, editing workspace labels, and archiving its workspace. Workspace actions affect all chats in that workspace. Left-click opens the chat.
+Use the Chats / Workspaces toggle in the header to switch between one row per chat and one row per workspace. A workspace row shows the most urgent state of its chats and its diff. Settling a workspace settles all of its chats. A new chat in a settled workspace moves the workspace back out of Settled.
+
+On desktop, right-click a chat for actions including settling, copying its workspace path, renaming or pinning its workspace, editing workspace labels, and archiving its workspace. Workspace actions affect all chats in that workspace. Left-click opens the chat. Workspace rows have the same menu. Their settle action settles every chat in the workspace.
 
 Requires Paseo 0.21.0 or later. The sidebar relies on Paseo's built-in sidebar header and navigation controls. It stores settlement in agent metadata on the originating host and reads project, workspace, and agent data from connected hosts.
 
