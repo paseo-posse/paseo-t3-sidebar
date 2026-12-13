@@ -40,30 +40,39 @@ function formatAge(time: string | null) {
     minutes < 1440 ? Math.floor(minutes / 60) + "h" : Math.floor(minutes / 1440) + "d";
 }
 
-const PERMISSION_RETRY_BASE_MS = 1000;
-const PERMISSION_RETRY_MAX_MS = 30000;
+const HOST_FEED_RETRY_BASE_MS = 1000;
+const HOST_FEED_RETRY_MAX_MS = 30000;
 
 type HostClient = ReturnType<typeof getPaseoClient>;
-type AgentUpdate = Parameters<Parameters<HostClient["agents"]["subscribe"]>[0]>[0];
+type AgentEntry = Awaited<ReturnType<HostClient["agents"]["list"]>>["entries"][number];
+type WorkspaceListResult = Awaited<ReturnType<HostClient["workspaces"]["list"]>>;
+type WorkspaceEntry = WorkspaceListResult["entries"][number];
+type HostMessage = Parameters<Parameters<NonNullable<WorkspaceListResult["subscription"]>["subscribe"]>[0]["update"]>[0];
+type HostFeedSubscription<Entry> = {
+  subscribe(observer: {
+    snapshot(snapshot: { readonly entries: readonly Entry[] }): void;
+    update(message: HostMessage): void;
+    error(error: unknown): void;
+  }): () => void;
+  release(): Promise<void>;
+};
+// A live list that the sidebar reads from each online host. The plugin snapshots omit the fields it supplies.
+type HostFeed<Entry, Value> = {
+  open(client: HostClient): Promise<{ subscription: HostFeedSubscription<Entry> }>;
+  empty: Value;
+  read(entries: readonly Entry[]): Value;
+  // Returns current when the message does not change the value.
+  apply(current: Value, message: HostMessage): Value;
+};
 
-function agentPermissionKey(hostId: string, agentId: string) {
-  return hostId + "\0" + agentId;
-}
-
-function sameStringSet(left: ReadonlySet<string>, right: ReadonlySet<string>) {
-  if (left.size !== right.size) return false;
-  for (const value of left) {
-    if (!right.has(value)) return false;
-  }
-  return true;
-}
-
-// Paseo's daemon tracks tool/command approval prompts in agent.pendingPermissions without setting
-// agent.attentionReason to "permission", and PluginAgentSnapshot omits pendingPermissions.
-// Observe each online host's active agent list to track per-agent pending permissions live.
-function usePendingPermissions(hosts: readonly PluginHostSummary[]): ReadonlySet<string> {
-  const [pendingKeys, setPendingKeys] = React.useState<ReadonlySet<string>>(() => new Set());
-  const pendingByHostRef = React.useRef(new Map<string, Set<string>>());
+// Subscribes to the feed on each online host, and maps hostId to the latest value.
+// A host is absent until its first snapshot, and again when it goes offline or its subscription fails.
+// After a failure, the host reconnects with exponential backoff.
+function useHostFeed<Entry, Value>(
+  hosts: readonly PluginHostSummary[],
+  feed: HostFeed<Entry, Value>,
+): ReadonlyMap<string, Value> {
+  const [values, setValues] = React.useState<ReadonlyMap<string, Value>>(() => new Map());
   const subscriptionsRef = React.useRef(new Map<string, () => void>());
 
   const onlineHostIds = React.useMemo(
@@ -72,27 +81,28 @@ function usePendingPermissions(hosts: readonly PluginHostSummary[]): ReadonlySet
   );
   const onlineHostKey = onlineHostIds.join("\0");
 
-  const publishPending = React.useCallback(() => {
-    const next = new Set<string>();
-    for (const [hostId, agentIds] of pendingByHostRef.current) {
-      for (const agentId of agentIds) next.add(agentPermissionKey(hostId, agentId));
-    }
-    setPendingKeys(previous => sameStringSet(previous, next) ? previous : next);
-  }, []);
-
   React.useEffect(() => {
     const activeSubs = subscriptionsRef.current;
-    const pendingByHost = pendingByHostRef.current;
     const onlineSet = new Set(onlineHostIds);
 
-    let removedPending = false;
+    const changeHost = (hostId: string, change: (current: Value | undefined) => Value | undefined) => {
+      setValues(previous => {
+        const current = previous.get(hostId);
+        const next = change(current);
+        if (next === current) return previous;
+        const copy = new Map(previous);
+        if (next === undefined) copy.delete(hostId);
+        else copy.set(hostId, next);
+        return copy;
+      });
+    };
+
     for (const [hostId, stop] of activeSubs) {
       if (onlineSet.has(hostId)) continue;
       stop();
       activeSubs.delete(hostId);
-      if (pendingByHost.delete(hostId)) removedPending = true;
+      changeHost(hostId, () => undefined);
     }
-    if (removedPending) publishPending();
 
     for (const hostId of onlineHostIds) {
       if (activeSubs.has(hostId)) continue;
@@ -101,39 +111,6 @@ function usePendingPermissions(hosts: readonly PluginHostSummary[]): ReadonlySet
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
       let unsubscribe: (() => void) | null = null;
       let subscription: { release(): Promise<void> } | null = null;
-
-      const replaceHostPending = (nextIds: Set<string>) => {
-        const previous = pendingByHost.get(hostId);
-        if (nextIds.size === 0) {
-          if (!previous || previous.size === 0) return;
-          pendingByHost.delete(hostId);
-        } else {
-          if (previous && sameStringSet(previous, nextIds)) return;
-          pendingByHost.set(hostId, nextIds);
-        }
-        publishPending();
-      };
-
-      const applyAgentUpdate = (update: AgentUpdate) => {
-        const current = pendingByHost.get(hostId);
-        if (update.kind === "remove") {
-          if (!current?.delete(update.agentId)) return;
-          if (current.size === 0) pendingByHost.delete(hostId);
-          publishPending();
-          return;
-        }
-        const hasPending = !update.agent.archivedAt && update.agent.pendingPermissions.length > 0;
-        if (hasPending) {
-          if (current?.has(update.agent.id)) return;
-          const next = current ?? new Set<string>();
-          next.add(update.agent.id);
-          pendingByHost.set(hostId, next);
-          publishPending();
-        } else if (current?.delete(update.agent.id)) {
-          if (current.size === 0) pendingByHost.delete(hostId);
-          publishPending();
-        }
-      };
 
       const clearCurrent = () => {
         unsubscribe?.();
@@ -146,9 +123,9 @@ function usePendingPermissions(hosts: readonly PluginHostSummary[]): ReadonlySet
       const handleFailure = () => {
         if (cancelled) return;
         clearCurrent();
-        if (pendingByHost.delete(hostId)) publishPending();
+        changeHost(hostId, () => undefined);
         if (retryTimer !== null) return;
-        const delay = Math.min(PERMISSION_RETRY_MAX_MS, PERMISSION_RETRY_BASE_MS * (2 ** retryAttempt));
+        const delay = Math.min(HOST_FEED_RETRY_MAX_MS, HOST_FEED_RETRY_BASE_MS * (2 ** retryAttempt));
         retryAttempt = Math.min(retryAttempt + 1, 5);
         retryTimer = setTimeout(() => {
           retryTimer = null;
@@ -164,12 +141,7 @@ function usePendingPermissions(hosts: readonly PluginHostSummary[]): ReadonlySet
           handleFailure();
           return;
         }
-        void client.agents.list({
-          subscribe: {},
-          scope: "active",
-          sort: [{ key: "status_priority", direction: "asc" }],
-          page: { limit: 200 },
-        }).then(result => {
+        void feed.open(client).then(result => {
           if (cancelled) {
             void result.subscription.release().catch(() => {});
             return;
@@ -180,17 +152,11 @@ function usePendingPermissions(hosts: readonly PluginHostSummary[]): ReadonlySet
               snapshot: payload => {
                 if (cancelled) return;
                 retryAttempt = 0;
-                const nextIds = new Set<string>();
-                for (const entry of payload.entries) {
-                  if (!entry.agent.archivedAt && entry.agent.pendingPermissions.length > 0) {
-                    nextIds.add(entry.agent.id);
-                  }
-                }
-                replaceHostPending(nextIds);
+                changeHost(hostId, () => feed.read(payload.entries));
               },
               update: message => {
-                if (cancelled || message.type !== "agent_update") return;
-                applyAgentUpdate(message.payload);
+                if (cancelled) return;
+                changeHost(hostId, current => feed.apply(current ?? feed.empty, message));
               },
               error: () => {
                 handleFailure();
@@ -215,15 +181,122 @@ function usePendingPermissions(hosts: readonly PluginHostSummary[]): ReadonlySet
         clearCurrent();
       });
     }
-  }, [onlineHostKey, publishPending]);
+  }, [onlineHostKey, feed]);
 
   React.useEffect(() => () => {
     for (const stop of subscriptionsRef.current.values()) stop();
     subscriptionsRef.current.clear();
-    pendingByHostRef.current.clear();
   }, []);
 
-  return pendingKeys;
+  return values;
+}
+
+function agentHasPendingPermissions(agent: AgentEntry["agent"]) {
+  return !agent.archivedAt && agent.pendingPermissions.length > 0;
+}
+
+// Paseo's daemon tracks tool/command approval prompts in agent.pendingPermissions without setting
+// agent.attentionReason to "permission", and PluginAgentSnapshot omits pendingPermissions.
+// The feed holds the ids of each host's active agents that have pending permissions.
+const pendingPermissionFeed: HostFeed<AgentEntry, ReadonlySet<string>> = {
+  open: client => client.agents.list({
+    subscribe: {},
+    scope: "active",
+    sort: [{ key: "status_priority", direction: "asc" }],
+    page: { limit: 200 },
+  }),
+  empty: new Set(),
+  read: entries => new Set(entries.filter(entry => agentHasPendingPermissions(entry.agent)).map(entry => entry.agent.id)),
+  apply: (current, message) => {
+    if (message.type !== "agent_update") return current;
+    const update = message.payload;
+    const agentId = update.kind === "remove" ? update.agentId : update.agent.id;
+    const pending = update.kind !== "remove" && agentHasPendingPermissions(update.agent);
+    if (pending === current.has(agentId)) return current;
+    const next = new Set(current);
+    if (pending) next.add(agentId);
+    else next.delete(agentId);
+    return next;
+  },
+};
+
+function usePendingPermissions(hosts: readonly PluginHostSummary[]) {
+  const pendingByHost = useHostFeed(hosts, pendingPermissionFeed);
+  return React.useCallback(
+    (hostId: string, agentId: string) => pendingByHost.get(hostId)?.has(agentId) ?? false,
+    [pendingByHost],
+  );
+}
+
+// The PR states that the sidebar shows. open_failing covers failed checks and requested changes.
+type PullRequestState = "draft" | "open" | "open_in_progress" | "open_failing" | "merged" | "closed";
+type WorkspacePullRequest = { state: PullRequestState; label: string };
+type GithubPullRequest = NonNullable<NonNullable<WorkspaceEntry["githubRuntime"]>["pullRequest"]>;
+
+// Follows the Paseo app: a merged flag or state wins, and a state other than open means closed.
+function pullRequestStateOf(pullRequest: GithubPullRequest): PullRequestState {
+  const state = pullRequest.state.toLowerCase();
+  if (pullRequest.isMerged || state === "merged") return "merged";
+  if (state !== "open" && state !== "opened") return "closed";
+  if (pullRequest.isDraft) return "draft";
+  if (pullRequest.checksStatus === "failure" || pullRequest.reviewDecision === "changes_requested") return "open_failing";
+  if (pullRequest.checksStatus === "pending") return "open_in_progress";
+  return "open";
+}
+
+function pullRequestOf(workspace: WorkspaceEntry): WorkspacePullRequest | null {
+  const pullRequest = workspace.githubRuntime?.pullRequest;
+  if (!pullRequest) return null;
+  const state = pullRequestStateOf(pullRequest);
+  const description = state === "draft" ? "draft"
+    : state === "merged" ? "merged"
+    : state === "closed" ? "closed"
+    : state === "open_in_progress" ? "open, checks running"
+    : state === "open_failing"
+      ? pullRequest.checksStatus === "failure" ? "open, checks failing" : "open, changes requested"
+    : "open";
+  const name = pullRequest.number === undefined ? "Pull request" : "Pull request #" + pullRequest.number;
+  return { state, label: name + " " + description };
+}
+
+// The feed holds each host's workspace PRs by workspace id. A workspace without a PR has no entry.
+const workspacePullRequestFeed: HostFeed<WorkspaceEntry, ReadonlyMap<string, WorkspacePullRequest>> = {
+  open: client => client.workspaces.list({
+    subscribe: {},
+    sort: [{ key: "activity_at", direction: "desc" }],
+    page: { limit: 200 },
+  }),
+  empty: new Map(),
+  read: entries => {
+    const pullRequests = new Map<string, WorkspacePullRequest>();
+    for (const workspace of entries) {
+      const pullRequest = pullRequestOf(workspace);
+      if (pullRequest) pullRequests.set(workspace.id, pullRequest);
+    }
+    return pullRequests;
+  },
+  apply: (current, message) => {
+    if (message.type !== "workspace_update") return current;
+    const update = message.payload;
+    const workspaceId = update.kind === "remove" ? update.id : update.workspace.id;
+    const next = update.kind === "remove" ? null : pullRequestOf(update.workspace);
+    const previous = current.get(workspaceId) ?? null;
+    if (previous?.state === next?.state && previous?.label === next?.label) return current;
+    const copy = new Map(current);
+    if (next) copy.set(workspaceId, next);
+    else copy.delete(workspaceId);
+    return copy;
+  },
+};
+
+// PluginWorkspaceSnapshot omits the PR, so read it from each online host's workspace list.
+// Returns null when the workspace has no PR or its host is offline.
+function useWorkspacePullRequests(hosts: readonly PluginHostSummary[]) {
+  const pullRequestsByHost = useHostFeed(hosts, workspacePullRequestFeed);
+  return React.useCallback(
+    (hostId: string, workspaceId: string) => pullRequestsByHost.get(hostId)?.get(workspaceId) ?? null,
+    [pullRequestsByHost],
+  );
 }
 
 function isWaitingForInput(
@@ -774,9 +847,7 @@ function Inbox(view: Props) {
   React.useEffect(installPopoverStyles, []);
   const paseo = usePaseo();
   const hosts = useHosts();
-  const pendingPermissions = usePendingPermissions(hosts);
-  const hasPendingPermissions = (hostId: string, agentId: string) =>
-    pendingPermissions.has(agentPermissionKey(hostId, agentId));
+  const hasPendingPermissions = usePendingPermissions(hosts);
   const [mode, setMode] = React.useState<Mode>(loadSidebarMode);
   const [scope, setScope] = React.useState<{ key: string; name: string } | null>(null);
   const [picker, setPicker] = React.useState(false);
