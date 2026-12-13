@@ -679,9 +679,11 @@ function WorkspaceCard({ row, pending, settleWorkspace, view }: {
   // Settling the open workspace leaves it. Paseo has no command to close a workspace screen, so the project's
   // New workspace screen opens instead. This waits for the settle, so a failed settle keeps the workspace and
   // its error in view. selectedNow is read after the wait, because the user can open another workspace meanwhile.
+  // On compact layouts the sidebar is a drawer that navigation closes, so the workspace stays open behind it.
+  // The user can then settle more chats without reopening the drawer.
   const toggleSettled = async () => {
     const stored = await settleWorkspace(row, !settledFlag, title);
-    if (stored && !settledFlag && selectedNow.current) view.navigation.openProject(item.project);
+    if (stored && !settledFlag && !compact && selectedNow.current) view.navigation.openProject(item.project);
   };
   const diff = item.diffStat && (item.diffStat.additions > 0 || item.diffStat.deletions > 0) ? item.diffStat : null;
   const statusText = { settled: "Settled", needsInput: "Needs input", failed: "Failed", working: "Working", done: "Done", idle: age }[row.state];
