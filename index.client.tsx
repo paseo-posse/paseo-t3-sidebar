@@ -311,6 +311,15 @@ function isWaitingForInput(
     && agent.attentionReason !== "error";
 }
 
+// A chat's state when it is not on the Settled shelf. Inbox sorts by it, and ThreadRow shows it.
+function activeChatState(agent: PluginAgentSnapshot, hasPendingPermissions: boolean): Exclude<ChatState, "settled"> {
+  if (isWaitingForInput(agent, hasPendingPermissions)) return "needsInput";
+  if (agent.status === "error" || agent.attentionReason === "error") return "failed";
+  if (agent.status === "running" || agent.status === "initializing") return "working";
+  if (agent.status === "idle" && agent.attentionReason === "finished") return "done";
+  return "idle";
+}
+
 type DragSnapshot = {
   target: ResizableSection;
   workingShown: boolean;
@@ -506,6 +515,7 @@ function SectionResizeHandle({ label, colors, onStart, onMove, onEnd, onReset, o
   </View>;
 }
 
+// The live working duration. The leading status icon shows the spinner.
 function WorkingTime({ since }: { since: string | null }) {
   const [mounted] = React.useState(Date.now);
   const [now, setNow] = React.useState(Date.now);
@@ -516,36 +526,58 @@ function WorkingTime({ since }: { since: string | null }) {
   const start = Date.parse(since ?? "");
   const seconds = Math.max(0, Math.floor((now - (Number.isFinite(start) ? start : mounted)) / 1000));
   const duration = seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
-  return <View style={s.status}>
-    <ActivityIndicator size={13} color="#469fff" />
-    <Text style={[s.statusLabel, { color: "#469fff", fontVariant: ["tabular-nums"] }]}>{duration}</Text>
-  </View>;
+  return <Text style={[s.small, s.time, { color: "#469fff", fontWeight: "600" }]}>{duration}</Text>;
 }
 
-function ThreadRow({ reference, shelf, pendingSettled, hasPendingPermissions, change, view }: {
+const statusIcons = {
+  needsInput: ["CircleHelp", "statusWarning"],
+  failed: ["CircleX", "statusDanger"],
+  done: ["CircleCheck", "statusSuccess"],
+  idle: ["Circle", "foregroundMuted"],
+  settled: ["CircleCheck", "foregroundMuted"],
+} as const satisfies Record<Exclude<ChatState, "working">, readonly [string, keyof Colors]>;
+
+function StatusIcon({ state, colors }: { state: ChatState; colors: Colors }) {
+  if (state === "working") return <ActivityIndicator size={13} color="#469fff" />;
+  const [name, color] = statusIcons[state];
+  return <Icon name={name} size={14} color={colors[color]} />;
+}
+
+function PullRequestIcon({ state, colors }: { state: PullRequestState; colors: Colors }) {
+  const [name, color] = ({
+    draft: ["GitPullRequestDraft", colors.foregroundMuted],
+    open: ["GitPullRequest", colors.statusSuccess],
+    open_in_progress: ["GitPullRequest", "#469fff"],
+    open_failing: ["GitPullRequest", colors.statusDanger],
+    merged: ["GitMerge", "#a371f7"],
+    closed: ["GitPullRequestClosed", colors.statusDanger],
+  } satisfies Record<PullRequestState, [string, string]>)[state];
+  return <Icon name={name} size={14} color={color} />;
+}
+
+type FindPullRequest = ReturnType<typeof useWorkspacePullRequests>;
+
+function ThreadRow({ reference, shelf, pendingSettled, hasPendingPermissions, findPullRequest, change, view }: {
   reference: AgentRef; shelf: Shelf; pendingSettled: boolean | undefined;
-  hasPendingPermissions: boolean; change: Change; view: Props;
+  hasPendingPermissions: boolean; findPullRequest: FindPullRequest; change: Change; view: Props;
 }) {
   const agent = useAgent(reference);
   if (!agent) return null;
-  const failed = agent.status === "error" || agent.attentionReason === "error";
-  const needsInput = isWaitingForInput(agent, hasPendingPermissions);
-  const done = !needsInput && agent.status === "idle" && agent.attentionReason === "finished";
   // An alert can show a settled chat outside Settled, so the action follows the stored flag, not the shelf.
   const settledFlag = pendingSettled ?? agent.metadata?.[settledKey] === true;
-  return <ThreadCard reference={reference} workspace={agent.workspace} shelf={shelf}
+  return <ThreadCard reference={reference} workspace={agent.workspace}
+    state={shelf === "settled" ? "settled" : activeChatState(agent, hasPendingPermissions)}
     pending={pendingSettled !== undefined} settledFlag={settledFlag} change={change} view={view}
-    title={agent.title || "Untitled thread"} provider={agent.provider}
-    activity={agent.lastActivityAt} failed={failed} needsInput={needsInput} done={done}
-    attention={agent.requiresAttention && !done && !needsInput} />;
+    title={agent.title || "Untitled thread"} provider={agent.provider} activity={agent.lastActivityAt}
+    pullRequest={findPullRequest(agent.workspace.hostId, agent.workspace.id)} />;
 }
 
 // The context menu opens on right-click (web), long press (phones), or a named screen reader action (iOS reads its name).
 // Each open remounts the menu, so it starts on its main page with no stale error.
-function useCardMenu(cardRef: React.RefObject<any>, cardMounted: boolean) {
+function useCardMenu(cardRef: React.RefObject<View | null>) {
   const [menu, setMenu] = React.useState({ open: false, position: { left: 8, top: 8 }, key: 0 });
   React.useEffect(() => attachContextMenu(cardRef.current, position =>
-    setMenu(previous => ({ open: true, position, key: previous.key + 1 }))), [cardMounted]);
+    setMenu(previous => ({ open: true, position, key: previous.key + 1 }))), []);
   const openNative = () => {
     if (Platform.OS === "web") return;
     setMenu(previous => ({ ...previous, open: true, key: previous.key + 1 }));
@@ -641,114 +673,94 @@ function WorkspaceMenu({ menu, label, workspace, item, settle, view }: {
   </Modal>;
 }
 
-function ThreadCard({ reference, workspace, shelf, pending, settledFlag, change, view, title, provider,
-  activity, failed, needsInput, done, attention }: {
-  reference: AgentRef; workspace: WorkspaceRef; shelf: Shelf; pending: boolean; settledFlag: boolean;
-  change: Change; view: Props;
-  title: string; provider: string; activity: string; failed: boolean; needsInput: boolean; done: boolean; attention: boolean;
+type RowSettle = { settled: boolean; pending: boolean; menuLabel: string; run: () => void };
+
+// The row that Chats and Workspaces share. The settle button spans both lines.
+//   [status]  title                          [PR]
+//   [project] project name  [provider]     [time]
+// Only chat rows have a provider. details adds row-specific facts to the accessibility label.
+function SidebarRow({ kind, workspace, item, state, title, selected, age, provider, pullRequest, details = [],
+  onPress, settle, view }: {
+  kind: "chat" | "workspace"; workspace: WorkspaceRef; item: PluginWorkspaceSnapshot; state: ChatState;
+  title: string; selected: boolean; age: string; provider?: { name: string; hostId: string };
+  pullRequest: WorkspacePullRequest | null; details?: (string | null)[];
+  onPress: () => void; settle: RowSettle; view: Props;
 }) {
-  const item = useWorkspace(workspace);
-  const hosts = useHosts();
   const [hover, setHover] = React.useState(false);
-  const cardRef = React.useRef<any>(null);
-  const menu = useCardMenu(cardRef, item !== null);
-  if (!item) return null;
+  const cardRef = React.useRef<View>(null);
+  const menu = useCardMenu(cardRef);
   const { colors } = view.theme;
   const compact = view.layout.compact;
-  const selected = view.active.agent?.key === reference.key;
-  const working = shelf === "working";
-  const settled = shelf === "settled";
-  const muted = settled && !selected && !hover;
-  const showHost = !settled && (working || done || needsInput);
-  const age = formatAge(activity);
-  const status = settled ? "Settled" : failed ? "Failed" : needsInput ? "Needs input" : working ? "Working" : done ? "Done" : attention ? "Needs attention" : age;
-  const project = item.projectDisplayName;
-  const host = hosts.find(entry => entry.serverId === reference.hostId)?.label ?? item.name;
-  const action = settledFlag ? "Restore" : "Settle";
-  return <View ref={cardRef} style={[
-    s.card,
-    { backgroundColor: selected || hover ? colors.surface2 : "transparent" },
-    !settled && needsInput && { borderLeftWidth: 3, borderLeftColor: colors.statusWarning },
-  ]}>
-    <Pressable accessibilityRole="button" accessibilityLabel={[title, project, provider, status].filter(Boolean).join(", ")}
-      accessibilityState={{ selected }} onPress={() => view.navigation.openAgent(reference)}
-      onLongPress={menu.openNative}
-      accessibilityActions={Platform.OS === "web" ? undefined : [{ name: "Chat actions", label: "Chat actions" }]}
-      onAccessibilityAction={event => { if (event.nativeEvent.actionName === "Chat actions") menu.openNative(); }}
+  const working = state === "working";
+  const muted = state === "settled" && !selected && !hover;
+  const status = { settled: "Settled", needsInput: "Needs input", failed: "Failed", working: "Working", done: "Done", idle: "Idle" }[state];
+  const actions = kind === "chat" ? "Chat actions" : "Workspace actions";
+  return <View ref={cardRef} style={[s.card, { backgroundColor: selected || hover ? colors.surface2 : "transparent" }]}>
+    <Pressable accessibilityRole="button"
+      accessibilityLabel={[title, item.projectDisplayName, provider?.name, status, !working && age, pullRequest?.label, ...details]
+        .filter(Boolean).join(", ")}
+      accessibilityState={{ selected }} onPress={onPress} onLongPress={menu.openNative}
+      accessibilityActions={Platform.OS === "web" ? undefined : [{ name: actions, label: actions }]}
+      onAccessibilityAction={event => { if (event.nativeEvent.actionName === actions) menu.openNative(); }}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
-      style={[s.cardBody, !settled && needsInput && s.cardBodyNeedsInput, settled && s.cardBodySettled,
-        compact && (settled ? s.cardBodySettledCompact : s.cardBodyCompact), muted && s.settledMuted]}>
-      <View style={[s.line, settled && !compact && s.lineSettled, compact ? s.clearActionCompact : s.clearAction]}>
-        <ProjectIcon project={item.project} size={16} />
-        <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{project}</Text>
-        {settled ? <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text> : <View style={s.context}>
-          {showHost ? <Icon name="Server" size={12} color={colors.foregroundMuted} /> :
-            item.branch ? <Icon name="GitBranch" size={12} color={colors.foregroundMuted} /> : null}
-          <Text numberOfLines={1} style={[s.small, s.shrink, { color: colors.foregroundMuted }]}>
-            {showHost ? host : item.branch || item.name}
-          </Text>
-        </View>}
+      style={[s.rowBody, compact && s.rowBodyCompact, muted && s.settledMuted]}>
+      <View style={s.line}>
+        <View style={s.iconSlot}><StatusIcon state={state} colors={colors} /></View>
+        <Text numberOfLines={1} style={[s.rowTitle, s.grow, { color: colors.foreground,
+          fontWeight: selected || state === "needsInput" || state === "failed" || state === "done" ? "600" : "400" }]}>
+          {title}
+        </Text>
+        {pullRequest && <PullRequestIcon state={pullRequest.state} colors={colors} />}
       </View>
-      <Text numberOfLines={1} style={[settled ? s.settledTitle : s.title, compact && s.clearActionCompact,
-        { color: colors.foreground, fontWeight: selected || (!settled && (done || needsInput)) ? "600" : "400" }]}>{title}</Text>
-      {!settled && <View style={[s.line, { minHeight: 18 }]}>
-        {failed ? <View style={s.status}>
-            <Icon name="CircleX" size={14} color={colors.statusDanger} />
-            <Text style={[s.statusLabel, { color: colors.statusDanger }]}>Failed</Text>
-          </View> :
-          needsInput ? <View style={s.status}>
-            <Icon name="CircleAlert" size={14} color={colors.statusWarning} />
-            <Text style={[s.statusLabel, { color: colors.statusWarning }]}>Needs input</Text>
-          </View> :
-          working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} /> :
-          done ? <View style={s.status}>
-            <Icon name="CircleCheck" size={14} color={colors.statusSuccess} />
-            <Text style={[s.statusLabel, { color: colors.statusSuccess }]}>Done</Text>
-          </View> :
-          attention ? <Icon name="CircleDot" size={12} color={colors.accent} /> :
-          <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text>}
-        <View style={s.grow} />
-        <View accessibilityRole="image" accessibilityLabel={provider}>
-          <ProviderIcon provider={provider} hostId={reference.hostId} size={15} color={colors.foregroundMuted} />
-        </View>
-      </View>}
+      <View style={[s.line, s.metaLine]}>
+        <View style={s.iconSlot}><ProjectIcon project={item.project} size={14} /></View>
+        <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{item.projectDisplayName}</Text>
+        {provider && <ProviderIcon provider={provider.name} hostId={provider.hostId} size={13} color={colors.foregroundMuted} />}
+        {working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} />
+          : <Text style={[s.small, s.time, { color: colors.foregroundMuted }]}>{age}</Text>}
+      </View>
     </Pressable>
-    <WorkspaceMenu key={menu.key} menu={menu} label="chat menu" workspace={workspace} item={item} view={view} settle={{
-      label: settledFlag ? "Restore thread" : "Settle thread", disabled: pending,
-      run: () => change(reference, !settledFlag, title),
-    }} />
-    <Pressable accessibilityRole="button" accessibilityLabel={action + " " + title}
+    <WorkspaceMenu key={menu.key} menu={menu} label={kind + " menu"} workspace={workspace} item={item} view={view}
+      settle={{ label: settle.menuLabel, disabled: settle.pending, run: settle.run }} />
+    <Pressable accessibilityRole="button" accessibilityLabel={(settle.settled ? "Restore " : "Settle ") + title}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
-      disabled={pending} onPress={() => change(reference, !settledFlag, title)}
-      style={[s.action, settled && s.actionSettled, compact && s.actionCompact, muted && s.settledMuted, pending && { opacity: 0.45 }]}>
-      <Icon name={settledFlag ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
+      disabled={settle.pending} onPress={settle.run}
+      style={[s.action, compact && s.actionCompact, muted && s.settledMuted, settle.pending && { opacity: 0.45 }]}>
+      <Icon name={settle.settled ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
     </Pressable>
   </View>;
 }
 
-// One line per workspace: name, diff, and the most urgent state of its chats.
-function WorkspaceCard({ row, pending, settleWorkspace, view }: {
-  row: WorkspaceRow; pending: boolean; settleWorkspace: (row: WorkspaceRow, settled: boolean, title: string) => Promise<boolean>; view: Props;
+function ThreadCard({ reference, workspace, state, pending, settledFlag, change, view, title, provider, activity, pullRequest }: {
+  reference: AgentRef; workspace: WorkspaceRef; state: ChatState; pending: boolean; settledFlag: boolean;
+  change: Change; view: Props; title: string; provider: string; activity: string; pullRequest: WorkspacePullRequest | null;
+}) {
+  const item = useWorkspace(workspace);
+  if (!item) return null;
+  return <SidebarRow kind="chat" workspace={workspace} item={item} state={state} title={title}
+    selected={view.active.agent?.key === reference.key} age={formatAge(activity)}
+    provider={{ name: provider, hostId: reference.hostId }} pullRequest={pullRequest}
+    onPress={() => view.navigation.openAgent(reference)} view={view} settle={{
+      settled: settledFlag, pending, menuLabel: settledFlag ? "Restore thread" : "Settle thread",
+      run: () => change(reference, !settledFlag, title),
+    }} />;
+}
+
+// One row per workspace: the most urgent state of its chats, and its PR.
+function WorkspaceCard({ row, pending, pullRequest, settleWorkspace, view }: {
+  row: WorkspaceRow; pending: boolean; pullRequest: WorkspacePullRequest | null;
+  settleWorkspace: (row: WorkspaceRow, settled: boolean, title: string) => Promise<boolean>; view: Props;
 }) {
   const item = useWorkspace(row.reference);
   const targetTitle = useAgent(row.target, agent => agent.title || "Untitled thread");
-  const [hover, setHover] = React.useState(false);
-  const cardRef = React.useRef<any>(null);
-  const menu = useCardMenu(cardRef, item !== null);
   const selectedNow = React.useRef(false);
   if (!item) return null;
-  const { colors } = view.theme;
   const compact = view.layout.compact;
   const selected = view.active.workspace?.key === row.reference.key;
   selectedNow.current = selected;
-  const settled = row.state === "settled";
-  const muted = settled && !selected && !hover;
-  const needsInput = row.state === "needsInput";
   const title = item.title || item.name;
-  const age = formatAge(item.statusEnteredAt ?? item.lastPromptAt ?? item.createdAt);
   // Restore only when every chat carries the settle flag. Otherwise settle the chats that lack it.
   const settledFlag = row.chats.every(chat => chat.settled);
-  const action = settledFlag ? "Restore" : "Settle";
   // Settling the open workspace leaves it. Paseo has no command to close a workspace screen, so the project's
   // New workspace screen opens instead. This waits for the settle, so a failed settle keeps the workspace and
   // its error in view. selectedNow is read after the wait, because the user can open another workspace meanwhile.
@@ -758,52 +770,14 @@ function WorkspaceCard({ row, pending, settleWorkspace, view }: {
     const stored = await settleWorkspace(row, !settledFlag, title);
     if (stored && !settledFlag && !compact && selectedNow.current) view.navigation.openProject(item.project);
   };
-  const diff = item.diffStat && (item.diffStat.additions > 0 || item.diffStat.deletions > 0) ? item.diffStat : null;
-  const statusText = { settled: "Settled", needsInput: "Needs input", failed: "Failed", working: "Working", done: "Done", idle: age }[row.state];
   const chatText = row.chats.length === 1 ? "1 chat" : row.chats.length + " chats";
-  const diffText = diff ? diff.additions + " additions, " + diff.deletions + " deletions" : null;
-  return <View ref={cardRef} style={[
-    s.card,
-    { backgroundColor: selected || hover ? colors.surface2 : "transparent" },
-    needsInput && { borderLeftWidth: 3, borderLeftColor: colors.statusWarning },
-  ]}>
-    <Pressable accessibilityRole="button"
-      accessibilityLabel={[title, item.projectDisplayName, statusText, diffText, chatText,
-        targetTitle && "opens " + targetTitle].filter(Boolean).join(", ")}
-      accessibilityState={{ selected }} onPress={() => view.navigation.openAgent(row.target)}
-      onLongPress={menu.openNative}
-      accessibilityActions={Platform.OS === "web" ? undefined : [{ name: "Workspace actions", label: "Workspace actions" }]}
-      onAccessibilityAction={event => { if (event.nativeEvent.actionName === "Workspace actions") menu.openNative(); }}
-      onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
-      style={[s.rowBody, needsInput && s.cardBodyNeedsInput, compact && s.rowBodyCompact, muted && s.settledMuted]}>
-      <View style={[s.line, compact ? s.clearActionCompact : s.clearAction]}>
-        <ProjectIcon project={item.project} size={16} />
-        <Text numberOfLines={1} style={[settled ? s.settledTitle : s.rowTitle, s.grow,
-          { color: colors.foreground, fontWeight: selected || needsInput || row.state === "failed" || row.state === "done" ? "600" : "400" }]}>
-          {title}
-        </Text>
-        {diff && <Text style={s.diff}>
-          <Text style={{ color: colors.statusSuccess }}>+{diff.additions}</Text>
-          {" "}<Text style={{ color: colors.statusDanger }}>{"\u2212" + diff.deletions}</Text>
-        </Text>}
-        {row.state === "needsInput" ? <Icon name="CircleAlert" size={14} color={colors.statusWarning} /> :
-          row.state === "failed" ? <Icon name="CircleX" size={14} color={colors.statusDanger} /> :
-          row.state === "working" ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} /> :
-          row.state === "done" ? <Icon name="CircleCheck" size={14} color={colors.statusSuccess} /> :
-          <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text>}
-      </View>
-    </Pressable>
-    <WorkspaceMenu key={menu.key} menu={menu} label="workspace menu" workspace={row.reference} item={item} view={view} settle={{
-      label: (settledFlag ? "Restore workspace, " : "Settle workspace, ") + chatText, disabled: pending,
-      run: toggleSettled,
-    }} />
-    <Pressable accessibilityRole="button" accessibilityLabel={action + " " + title}
-      onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
-      disabled={pending} onPress={toggleSettled}
-      style={[s.action, s.rowAction, compact && s.actionCompact, muted && s.settledMuted, pending && { opacity: 0.45 }]}>
-      <Icon name={settledFlag ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
-    </Pressable>
-  </View>;
+  return <SidebarRow kind="workspace" workspace={row.reference} item={item} state={row.state} title={title}
+    selected={selected} age={formatAge(item.statusEnteredAt ?? item.lastPromptAt ?? item.createdAt)}
+    pullRequest={pullRequest} details={[chatText, targetTitle && "opens " + targetTitle]}
+    onPress={() => view.navigation.openAgent(row.target)} view={view} settle={{
+      settled: settledFlag, pending, run: toggleSettled,
+      menuLabel: (settledFlag ? "Restore workspace, " : "Settle workspace, ") + chatText,
+    }} />;
 }
 
 function PopoverOption({ icon, label, selected, compact, colors, onPress }: {
@@ -848,6 +822,7 @@ function Inbox(view: Props) {
   const paseo = usePaseo();
   const hosts = useHosts();
   const hasPendingPermissions = usePendingPermissions(hosts);
+  const findPullRequest = useWorkspacePullRequests(hosts);
   const [mode, setMode] = React.useState<Mode>(loadSidebarMode);
   const [scope, setScope] = React.useState<{ key: string; name: string } | null>(null);
   const [picker, setPicker] = React.useState(false);
@@ -903,14 +878,8 @@ function Inbox(view: Props) {
   const onSettledShelf = (agent: PluginAgentSnapshot) =>
     isSettled(agent.ref.key, agent.metadata?.[settledKey])
       && !needsInput(agent) && !(agent.requiresAttention && agent.attentionReason === "error");
-  const chatState = (agent: PluginAgentSnapshot): ChatState => {
-    if (onSettledShelf(agent)) return "settled";
-    if (needsInput(agent)) return "needsInput";
-    if (agent.status === "error" || agent.attentionReason === "error") return "failed";
-    if (agent.status === "running" || agent.status === "initializing") return "working";
-    if (agent.status === "idle" && agent.attentionReason === "finished") return "done";
-    return "idle";
-  };
+  const chatState = (agent: PluginAgentSnapshot): ChatState => onSettledShelf(agent)
+    ? "settled" : activeChatState(agent, hasPendingPermissions(agent.hostId, agent.id));
   const onShelves = (agent: PluginAgentSnapshot) => {
     // Hide background helper agents from all top-level shelves.
     if (agent.background) return false;
@@ -1153,10 +1122,12 @@ function Inbox(view: Props) {
   const settledCount = shelfCount("settled");
   const rows = (shelf: Shelf) => mode === "workspaces" ? workspaceShelves[shelf].map(row =>
     <WorkspaceCard key={row.reference.key} row={row} view={view} settleWorkspace={settleWorkspace}
+      pullRequest={findPullRequest(row.reference.hostId, row.reference.id)}
       pending={row.chats.some(chat => pending.has(chat.reference.key))} />)
     : shelves.find(group => group.key === shelf)?.items.map(reference =>
     <ThreadRow key={reference.key} reference={reference} shelf={shelf} pendingSettled={pending.get(reference.key)}
-      hasPendingPermissions={hasPendingPermissions(reference.hostId, reference.id)} change={change} view={view} />);
+      hasPendingPermissions={hasPendingPermissions(reference.hostId, reference.id)} findPullRequest={findPullRequest}
+      change={change} view={view} />);
 
   return <View testID="thread-inbox-layout"
     style={[s.panel, view.layout.compact && s.panelCompact]}>
@@ -1282,7 +1253,6 @@ const s = StyleSheet.create({
   menuInput: { minHeight: 38, marginHorizontal: 16, paddingHorizontal: 8, borderWidth: 1, borderRadius: 6 },
   menuInputCompact: { minHeight: 44 },
   grow: { flex: 1, minWidth: 0 },
-  shrink: { flexShrink: 1, minWidth: 0 },
   sectionHeader: { flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 10 },
   filterIconButton: { width: 26, height: 26, borderRadius: 6, alignItems: "center", justifyContent: "center" },
   filterIconButtonCompact: { width: 36, height: 36 },
@@ -1303,39 +1273,23 @@ const s = StyleSheet.create({
   popoverRowCompact: { minHeight: 44 },
   projectLabel: { flex: 1, fontSize: 13, fontWeight: "500" },
   list: { paddingHorizontal: 6, paddingVertical: 4 },
-  card: { marginVertical: 1, borderRadius: 6 },
-  cardBody: { paddingHorizontal: 8, paddingVertical: 8 },
-  // Keep content on the same column when the 3px needs-input border is present.
-  cardBodyNeedsInput: { paddingLeft: 5 },
-  cardBodySettled: { paddingVertical: 5 },
-  // On compact layouts the first line is centered on the 44pt settle button: 12 padding + 20 line = center at 22.
-  cardBodyCompact: { paddingTop: 12, paddingBottom: 10 },
-  cardBodySettledCompact: { paddingTop: 12, paddingBottom: 8 },
+  card: { flexDirection: "row", marginVertical: 1, borderRadius: 6 },
   settledMuted: { opacity: 0.7 },
+  rowBody: { flex: 1, minWidth: 0, gap: 2, paddingLeft: 8, paddingRight: 2, paddingVertical: 6 },
+  rowBodyCompact: { paddingVertical: 10 },
   line: { flexDirection: "row", alignItems: "center", minHeight: 20, gap: 6 },
-  lineSettled: { minHeight: 18 },
-  status: { flexDirection: "row", alignItems: "center", gap: 4 },
-  // Host or branch: keeps its natural width up to half the line, so the project name keeps the rest.
-  context: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, maxWidth: "50%" },
-  statusLabel: { fontSize: 12, fontWeight: "600" },
-  title: { fontSize: 14, lineHeight: 20, marginVertical: 2 },
+  metaLine: { minHeight: 18 },
+  // The status icon and the project icon share this column, so the title and project name start together.
+  iconSlot: { width: 14, height: 14, alignItems: "center", justifyContent: "center" },
   rowTitle: { fontSize: 14, lineHeight: 20 },
-  rowBody: { paddingHorizontal: 8, paddingVertical: 6 },
-  // Center the line on the 44pt settle button: 12 padding + 20 line + 12 padding.
-  rowBodyCompact: { paddingVertical: 12 },
-  rowAction: { top: 1 },
-  diff: { fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  time: { fontVariant: ["tabular-nums"] },
   segment: { flexDirection: "row", borderRadius: 7, borderWidth: StyleSheet.hairlineWidth, padding: 2 },
   segmentOption: { minHeight: 22, paddingHorizontal: 9, borderRadius: 5, justifyContent: "center" },
   segmentOptionCompact: { minHeight: 32, paddingHorizontal: 12 },
-  settledTitle: { fontSize: 13, lineHeight: 18, marginTop: 1 },
   small: { fontSize: 11, lineHeight: 16 },
-  action: { position: "absolute", right: 0, top: 3, width: 30, height: 30, alignItems: "center", justifyContent: "center" },
-  actionSettled: { top: -1 },
-  actionCompact: { top: 0, width: 44, height: 44 },
-  // Keep text out from under the settle button so a tap on the text opens the chat.
-  clearAction: { marginRight: 22 },
-  clearActionCompact: { marginRight: 36 },
+  // Spans both lines of the row, and gives a 44pt target on compact layouts.
+  action: { width: 30, alignSelf: "stretch", alignItems: "center", justifyContent: "center" },
+  actionCompact: { width: 44 },
   toggle: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderTopWidth: StyleSheet.hairlineWidth },
   label: { fontSize: 12, fontWeight: "500" },
   sections: { flex: 1, minHeight: 0 },
