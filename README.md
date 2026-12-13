@@ -18,7 +18,7 @@ The Chats list shows every chat, including subagents. Agents started as backgrou
 
 Use the Chats / Workspaces toggle in the header to switch between one row per chat and one row per workspace. A workspace row shows the most urgent state of its chats and the state of its pull request. Selecting a workspace row opens the chat in that state. When chats need input, it opens the chat that asked, or of several, the one with the oldest last activity. That is usually the one that has waited longest. Settling a workspace settles all of its chats. If that workspace is open on desktop, the project's New workspace screen opens. On mobile, the sidebar stays open. A new chat in a settled workspace moves the workspace back out of Settled.
 
-Chat and workspace rows use the same two-line layout. The first line shows a status icon, the title, and the pull request icon of the workspace. The second line shows the project and the time since the last activity, or the working time. Chat rows also show the provider icon next to the time. The settle button on the right spans both lines.
+Chat and workspace rows use the same two-line layout. The first line shows a status icon, the title, and the pull request icon of the workspace. The second line shows the project. Chat rows also show the provider icon. The settle button is on the right, and the time since the last activity, or the working time, shows below it.
 
 The status icon shows needs input, done, failed, working, idle, or settled. The pull request icon shows a draft, an open pull request with checks passing (green), running (blue), or failing or changes requested (red), a merged pull request (purple), or a closed pull request (red). A row without a pull request shows no pull request icon.
 
