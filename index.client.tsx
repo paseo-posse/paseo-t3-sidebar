@@ -533,7 +533,7 @@ const statusIcons = {
   needsInput: ["CircleHelp", "statusWarning"],
   failed: ["CircleX", "statusDanger"],
   done: ["CircleCheck", "statusSuccess"],
-  idle: ["Circle", "foregroundMuted"],
+  idle: ["CircleCheck", "foregroundMuted"],
   settled: ["CircleCheck", "foregroundMuted"],
 } as const satisfies Record<Exclude<ChatState, "working">, readonly [string, keyof Colors]>;
 
@@ -675,9 +675,9 @@ function WorkspaceMenu({ menu, label, workspace, item, settle, view }: {
 
 type RowSettle = { settled: boolean; pending: boolean; menuLabel: string; run: () => void };
 
-// The row that Chats and Workspaces share. The settle button spans both lines.
-//   [status]  title                          [PR]
-//   [project] project name  [provider]     [time]
+// The row that Chats and Workspaces share. The settle button holds its icon and, below it, the time.
+//   [status]  title                    [PR]  [settle]
+//   [project] project name       [provider]    [time]
 // Only chat rows have a provider. details adds row-specific facts to the accessibility label.
 function SidebarRow({ kind, workspace, item, state, title, selected, age, provider, pullRequest, details = [],
   onPress, settle, view }: {
@@ -716,8 +716,6 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
         <View style={s.iconSlot}><ProjectIcon project={item.project} size={14} /></View>
         <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{item.projectDisplayName}</Text>
         {provider && <ProviderIcon provider={provider.name} hostId={provider.hostId} size={13} color={colors.foregroundMuted} />}
-        {working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} />
-          : <Text style={[s.small, s.time, { color: colors.foregroundMuted }]}>{age}</Text>}
       </View>
     </Pressable>
     <WorkspaceMenu key={menu.key} menu={menu} label={kind + " menu"} workspace={workspace} item={item} view={view}
@@ -725,8 +723,14 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
     <Pressable accessibilityRole="button" accessibilityLabel={(settle.settled ? "Restore " : "Settle ") + title}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
       disabled={settle.pending} onPress={settle.run}
-      style={[s.action, compact && s.actionCompact, muted && s.settledMuted, settle.pending && { opacity: 0.45 }]}>
-      <Icon name={settle.settled ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
+      style={[s.action, compact && s.actionCompact, muted && s.settledMuted]}>
+      <View style={[s.line, settle.pending && { opacity: 0.45 }]}>
+        <Icon name={settle.settled ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
+      </View>
+      <View style={[s.line, s.metaLine]}>
+        {working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} />
+          : <Text style={[s.small, s.time, { color: colors.foregroundMuted }]}>{age}</Text>}
+      </View>
     </Pressable>
   </View>;
 }
@@ -1287,9 +1291,11 @@ const s = StyleSheet.create({
   segmentOption: { minHeight: 22, paddingHorizontal: 9, borderRadius: 5, justifyContent: "center" },
   segmentOptionCompact: { minHeight: 32, paddingHorizontal: 12 },
   small: { fontSize: 11, lineHeight: 16 },
-  // Spans both lines of the row, and gives a 44pt target on compact layouts.
-  action: { width: 30, alignSelf: "stretch", alignItems: "center", justifyContent: "center" },
-  actionCompact: { width: 44 },
+  // Repeats the two lines of rowBody, so the settle icon sits on the title line and the time on the project line.
+  // Both are right-aligned. The minimum width fits "59m 59s", so the title and the pull request icon do not move
+  // while a working time counts up. It is also wider than the 44pt target that compact layouts need.
+  action: { alignSelf: "stretch", alignItems: "flex-end", minWidth: 58, gap: 2, paddingLeft: 6, paddingRight: 8, paddingVertical: 6 },
+  actionCompact: { paddingVertical: 10 },
   toggle: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderTopWidth: StyleSheet.hairlineWidth },
   label: { fontSize: 12, fontWeight: "500" },
   sections: { flex: 1, minHeight: 0 },
