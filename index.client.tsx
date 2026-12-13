@@ -466,8 +466,10 @@ function ThreadRow({ reference, shelf, pendingSettled, hasPendingPermissions, ch
   const failed = agent.status === "error" || agent.attentionReason === "error";
   const needsInput = isWaitingForInput(agent, hasPendingPermissions);
   const done = !needsInput && agent.status === "idle" && agent.attentionReason === "finished";
+  // An alert can show a settled chat outside Settled, so the action follows the stored flag, not the shelf.
+  const settledFlag = pendingSettled ?? agent.metadata?.[settledKey] === true;
   return <ThreadCard reference={reference} workspace={agent.workspace} shelf={shelf}
-    pending={pendingSettled !== undefined} change={change} view={view}
+    pending={pendingSettled !== undefined} settledFlag={settledFlag} change={change} view={view}
     title={agent.title || "Untitled thread"} provider={agent.provider}
     activity={agent.lastActivityAt} failed={failed} needsInput={needsInput} done={done}
     attention={agent.requiresAttention && !done && !needsInput} />;
@@ -574,9 +576,10 @@ function WorkspaceMenu({ menu, label, workspace, item, settle, view }: {
   </Modal>;
 }
 
-function ThreadCard({ reference, workspace, shelf, pending, change, view, title, provider,
+function ThreadCard({ reference, workspace, shelf, pending, settledFlag, change, view, title, provider,
   activity, failed, needsInput, done, attention }: {
-  reference: AgentRef; workspace: WorkspaceRef; shelf: Shelf; pending: boolean; change: Change; view: Props;
+  reference: AgentRef; workspace: WorkspaceRef; shelf: Shelf; pending: boolean; settledFlag: boolean;
+  change: Change; view: Props;
   title: string; provider: string; activity: string; failed: boolean; needsInput: boolean; done: boolean; attention: boolean;
 }) {
   const item = useWorkspace(workspace);
@@ -596,7 +599,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, view, title,
   const status = settled ? "Settled" : failed ? "Failed" : needsInput ? "Needs input" : working ? "Working" : done ? "Done" : attention ? "Needs attention" : age;
   const project = item.projectDisplayName;
   const host = hosts.find(entry => entry.serverId === reference.hostId)?.label ?? item.name;
-  const action = settled ? "Restore" : "Settle";
+  const action = settledFlag ? "Restore" : "Settle";
   return <View ref={cardRef} style={[
     s.card,
     { backgroundColor: selected || hover ? colors.surface2 : "transparent" },
@@ -646,14 +649,14 @@ function ThreadCard({ reference, workspace, shelf, pending, change, view, title,
       </View>}
     </Pressable>
     <WorkspaceMenu key={menu.key} menu={menu} label="chat menu" workspace={workspace} item={item} view={view} settle={{
-      label: settled ? "Restore thread" : "Settle thread", disabled: pending,
-      run: () => change(reference, !settled, title),
+      label: settledFlag ? "Restore thread" : "Settle thread", disabled: pending,
+      run: () => change(reference, !settledFlag, title),
     }} />
     <Pressable accessibilityRole="button" accessibilityLabel={action + " " + title}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
-      disabled={pending} onPress={() => change(reference, !settled, title)}
+      disabled={pending} onPress={() => change(reference, !settledFlag, title)}
       style={[s.action, settled && s.actionSettled, compact && s.actionCompact, muted && s.settledMuted, pending && { opacity: 0.45 }]}>
-      <Icon name={settled ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
+      <Icon name={settledFlag ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
     </Pressable>
   </View>;
 }
@@ -819,9 +822,13 @@ function Inbox(view: Props) {
     return lookup;
   }, [visibleAgentGroups]);
   const isSettled = (key: string, stored: unknown) => pending.get(key) ?? (stored === true);
-  const onSettledShelf = (agent: PluginAgentSnapshot) => isSettled(agent.ref.key, agent.metadata?.[settledKey]);
   const needsInput = (agent: PluginAgentSnapshot) =>
     isWaitingForInput(agent, hasPendingPermissions(agent.hostId, agent.id));
+  // A chat that needs input or has an unread error stays out of the collapsed Settled shelf, so a settled chat
+  // (for example a subagent settled with its workspace) cannot hide a request. The stored settle flag does not change.
+  const onSettledShelf = (agent: PluginAgentSnapshot) =>
+    isSettled(agent.ref.key, agent.metadata?.[settledKey])
+      && !needsInput(agent) && !(agent.requiresAttention && agent.attentionReason === "error");
   const chatState = (agent: PluginAgentSnapshot): ChatState => {
     if (onSettledShelf(agent)) return "settled";
     if (needsInput(agent)) return "needsInput";
@@ -866,9 +873,9 @@ function Inbox(view: Props) {
   });
   // Shelf chats that wait for input, oldest last activity first, so a workspace row can open the chat that asked.
   // The snapshot has no blocked-since time. Last activity approximates it: it is the ask time unless the agent
-  // streams other output while it waits. A settled chat stays on the Settled shelf, so it does not count.
+  // streams other output while it waits.
   const blockedAgents = useAgents({
-    where: agent => mode === "workspaces" && onShelves(agent) && !onSettledShelf(agent) && needsInput(agent),
+    where: agent => mode === "workspaces" && onShelves(agent) && needsInput(agent),
     orderBy: (left, right) => left.lastActivityAt.localeCompare(right.lastActivityAt),
   });
   // A workspace row sorts where its first chat on the row's own shelf sorts, so each shelf keeps the chat order.

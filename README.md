@@ -14,7 +14,7 @@ Install from this repository with `paseo plugin install git:safouane2de-del/pase
 
 The checkmark settles a chat. Restore it from the Settled section. The Settled list and count follow the project filter.
 
-The Chats list shows every chat, including subagents. Agents started as background agents stay hidden.
+The Chats list shows every chat, including subagents. Agents started as background agents stay hidden. A settled chat that needs input or has an unread error shows outside Settled until you handle it.
 
 Use the Chats / Workspaces toggle in the header to switch between one row per chat and one row per workspace. A workspace row shows the most urgent state of its chats and its diff. Selecting a workspace row opens the chat in that state. When chats need input, it opens the chat that asked, or of several, the one with the oldest last activity. That is usually the one that has waited longest. Settling a workspace settles all of its chats. A new chat in a settled workspace moves the workspace back out of Settled.
 
