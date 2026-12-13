@@ -14,15 +14,10 @@ import {
 
 const settledKey = "thread-inbox.settled";
 const MIN_SECTION_HEIGHT = 56;
-// On compact layouts Paseo floats Search, Settings, More and New workspace over the sidebar's bottom edge,
-// over a scrim, and lets the sidebar run under the system navigation area. Its own list reserves
-// safe area + 12 gap + 48 control + 48 scrim at its end, but plugin views get no inset and no safe-area
-// access, so the panel reserves that room with an estimated safe area: the iOS home indicator, or the
-// Android 3-button navigation bar (gesture navigation is shorter). The shelf bars sit 12 above the controls
-// instead of clearing the whole scrim; the scrim ignores touches, so they stay tappable.
-// TODO: Use a host-provided inset when PluginSidebarViewProps supplies one.
-const ESTIMATED_BOTTOM_SAFE_AREA = Platform.select({ ios: 34, android: 48, default: 0 });
-const COMPACT_FLOATING_CONTROLS_CLEARANCE = ESTIMATED_BOTTOM_SAFE_AREA + 12 + 48 + 12;
+// On compact layouts Paseo floats Search, Settings, More and New workspace over the sidebar's bottom edge.
+// From Paseo 0.21.2 the host ends plugin views at the top of those controls, so the panel only adds the
+// 12 gap that separates the shelf bars from the controls.
+const COMPACT_FLOATING_CONTROLS_GAP = 12;
 type Props = PluginSidebarViewProps;
 type Colors = Props["theme"]["colors"];
 type Shelf = "inbox" | "working" | "settled";
@@ -1095,7 +1090,7 @@ function Inbox(view: Props) {
       hasPendingPermissions={hasPendingPermissions(reference.hostId, reference.id)} change={change} view={view} />);
 
   return <View testID="thread-inbox-layout"
-    style={[s.panel, view.layout.compact && { paddingBottom: COMPACT_FLOATING_CONTROLS_CLEARANCE }]}>
+    style={[s.panel, view.layout.compact && { paddingBottom: COMPACT_FLOATING_CONTROLS_GAP }]}>
     <View style={[s.sectionHeader, { minHeight: view.layout.compact ? 40 : 32 }]}>
       <View accessibilityRole="tablist" style={[s.segment, { backgroundColor: colors.surface0, borderColor: colors.border }]}>
         {(["chats", "workspaces"] as const).map(option => <Pressable key={option} accessibilityRole="tab"
