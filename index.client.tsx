@@ -32,8 +32,9 @@ type Change = (reference: AgentRef, settled: boolean, title: string) => void;
 // A workspace row shows the most urgent state of its chats, and is settled only when all of its chats are.
 const chatStates = ["needsInput", "failed", "working", "done", "idle", "settled"] as const;
 type ChatState = typeof chatStates[number];
-type WorkspaceChat = { reference: AgentRef; settled: boolean };
-type WorkspaceRow = { reference: WorkspaceRef; state: ChatState; chats: WorkspaceChat[] };
+type WorkspaceChat = { reference: AgentRef; state: ChatState; settled: boolean };
+// target is the agent that a press on the row opens. See targetOf in Inbox.
+type WorkspaceRow = { reference: WorkspaceRef; state: ChatState; chats: WorkspaceChat[]; target: AgentRef };
 
 function shelfOf(state: ChatState): Shelf {
   if (state === "settled") return "settled";
@@ -715,6 +716,7 @@ function WorkspaceCard({ row, pending, settleWorkspace, view }: {
   row: WorkspaceRow; pending: boolean; settleWorkspace: (row: WorkspaceRow, settled: boolean, title: string) => void; view: Props;
 }) {
   const item = useWorkspace(row.reference);
+  const targetTitle = useAgent(row.target, agent => agent.title || "Untitled thread");
   const [hover, setHover] = React.useState(false);
   const cardRef = React.useRef<any>(null);
   const menu = useCardMenu(cardRef, item !== null);
@@ -740,8 +742,9 @@ function WorkspaceCard({ row, pending, settleWorkspace, view }: {
     needsInput && { borderLeftWidth: 3, borderLeftColor: colors.statusWarning },
   ]}>
     <Pressable accessibilityRole="button"
-      accessibilityLabel={[title, item.projectDisplayName, statusText, diffText, chatText].filter(Boolean).join(", ")}
-      accessibilityState={{ selected }} onPress={() => view.navigation.openWorkspace(row.reference)}
+      accessibilityLabel={[title, item.projectDisplayName, statusText, diffText, chatText,
+        targetTitle && "opens " + targetTitle].filter(Boolean).join(", ")}
+      accessibilityState={{ selected }} onPress={() => view.navigation.openAgent(row.target)}
       onLongPress={menu.openNative}
       accessibilityActions={Platform.OS === "web" ? undefined : [{ name: "Workspace actions", label: "Workspace actions" }]}
       onAccessibilityAction={event => { if (event.nativeEvent.actionName === "Workspace actions") menu.openNative(); }}
@@ -965,6 +968,20 @@ function Inbox(view: Props) {
     where: agent => mode === "workspaces" && onShelves(agent),
     groupBy: agent => chatState(agent) + "\u0000" + Number(isSettled(agent.ref.key, agent.metadata?.[settledKey])),
   });
+  // Agents that wait for input themselves, oldest last activity first. This includes hidden subagents, so a
+  // workspace row can open the subagent that asked. The snapshot has no blocked-since time. Last activity
+  // approximates it: it is the ask time unless the agent streams other output while it waits.
+  const blockedAgents = useAgents({
+    where: agent => {
+      if (mode !== "workspaces" || agent.background) return false;
+      const projectKey = projectByWorkspace.get(agent.workspace.key);
+      if (projectKey === undefined || (selectedProject && projectKey !== selectedProject.key)) return false;
+      // A settled chat stays on the Settled shelf, so it does not make its row need input.
+      if (hiddenParentKey(agent) === null && onSettledShelf(agent)) return false;
+      return isWaitingForInput(agent, hasPendingPermissions(agent.hostId, agent.id));
+    },
+    orderBy: (left, right) => left.lastActivityAt.localeCompare(right.lastActivityAt),
+  });
   // A workspace row sorts where its first chat on the row's own shelf sorts, so each shelf keeps the chat order.
   const workspaceShelves = React.useMemo(() => {
     const workspaceRefs = new Map<string, WorkspaceRef>();
@@ -980,7 +997,7 @@ function Inbox(view: Props) {
     }
     const shelfOrder = ["inbox", "working", "settled"] as const;
     const shelfChats = (shelf: Shelf) => shelves.find(group => group.key === shelf)?.items ?? [];
-    const rows = new Map<string, WorkspaceRow>();
+    const rows = new Map<string, Omit<WorkspaceRow, "target">>();
     const rowOf = (chat: AgentRef) => rows.get(workspaceByAgent.get(chat.key) ?? "");
     for (const shelf of shelfOrder) {
       for (const chat of shelfChats(shelf)) {
@@ -990,14 +1007,22 @@ function Inbox(view: Props) {
         if (!reference || !info) continue;
         const row = rows.get(reference.key);
         if (!row) {
-          rows.set(reference.key, { reference, state: info.state, chats: [{ reference: chat, settled: info.settled }] });
+          rows.set(reference.key, { reference, state: info.state, chats: [{ reference: chat, ...info }] });
           continue;
         }
-        row.chats.push({ reference: chat, settled: info.settled });
+        row.chats.push({ reference: chat, ...info });
         // "settled" is last in chatStates, so one unsettled chat (for example a new one) moves the row out of Settled.
         if (chatStates.indexOf(info.state) < chatStates.indexOf(row.state)) row.state = info.state;
       }
     }
+    // A row that needs input opens its agent that has waited longest. Other rows open their first chat in the
+    // row's state, in shelf order. row.chats is never empty, so the last fallback only satisfies the type.
+    const targetOf = (row: Omit<WorkspaceRow, "target">) =>
+      (row.state === "needsInput"
+        ? blockedAgents.find(agent => workspaceByAgent.get(agent.key) === row.reference.key)
+        : undefined)
+      ?? row.chats.find(chat => chat.state === row.state)?.reference
+      ?? row.chats[0].reference;
     const result: Record<Shelf, WorkspaceRow[]> = { inbox: [], working: [], settled: [] };
     const placed = new Set<string>();
     for (const shelf of shelfOrder) {
@@ -1005,11 +1030,11 @@ function Inbox(view: Props) {
         const row = rowOf(chat);
         if (!row || placed.has(row.reference.key) || shelfOf(row.state) !== shelf) continue;
         placed.add(row.reference.key);
-        result[shelf].push(row);
+        result[shelf].push({ ...row, target: targetOf(row) });
       }
     }
     return result;
-  }, [workspaceGroups, chatStateGroups, shelves, workspaceByAgent]);
+  }, [workspaceGroups, chatStateGroups, shelves, workspaceByAgent, blockedAgents]);
 
   function closePicker() {
     setPicker(false);
