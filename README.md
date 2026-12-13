@@ -20,6 +20,6 @@ Use the Chats / Workspaces toggle in the header to switch between one row per ch
 
 On desktop, right-click a chat for actions including settling, copying its workspace path, renaming or pinning its workspace, editing workspace labels, and archiving its workspace. Workspace actions affect all chats in that workspace. Left-click opens the chat. Workspace rows have the same menu. Their settle action settles every chat in the workspace.
 
-Requires Paseo 0.21.0 or later. The sidebar relies on Paseo's built-in sidebar header and navigation controls. It stores settlement in agent metadata on the originating host and reads project, workspace, and agent data from connected hosts.
+Requires Paseo 0.21.2 or later. The sidebar relies on Paseo's built-in sidebar header and navigation controls. It stores settlement in agent metadata on the originating host and reads project, workspace, and agent data from connected hosts.
 
 The initial sidebar design was informed by bb-plugin-t3sidebar, whose license is included in LICENSE.upstream.
