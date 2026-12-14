@@ -25,7 +25,7 @@ type Change = (reference: AgentRef, settled: boolean, title: string) => Promise<
 // A workspace row shows the most urgent state of its chats, and is settled only when all of its chats are.
 const chatStates = ["needsInput", "failed", "working", "done", "idle", "settled"] as const;
 type ChatState = typeof chatStates[number];
-type WorkspaceChat = { reference: AgentRef; state: ChatState; settled: boolean };
+type WorkspaceChat = { reference: AgentRef; settled: boolean };
 // target is the agent that a press on the row opens. See targetOf in Inbox.
 type WorkspaceRow = { reference: WorkspaceRef; state: ChatState; chats: WorkspaceChat[]; target: AgentRef };
 
@@ -843,12 +843,17 @@ function Inbox(view: Props) {
     where: agent => mode === "workspaces" && onShelves(agent),
     groupBy: agent => chatState(agent) + "\u0000" + Number(isSettled(agent.ref.key, agent.metadata?.[settledKey])),
   });
-  // Shelf chats that wait for input, oldest last activity first, so a workspace row can open the chat that asked.
+  // Shelf chats ordered by workspace, then last activity (most recent first), so each workspace row can open
+  // its most recently active chat in the row's state, or the one with the oldest last activity when waiting
+  // for input. Grouping by workspace keeps cross-workspace streaming from reordering the list.
   // The snapshot has no blocked-since time. Last activity approximates it: it is the ask time unless the agent
   // streams other output while it waits.
-  const blockedAgents = useAgents({
-    where: agent => mode === "workspaces" && onShelves(agent) && needsInput(agent),
-    orderBy: (left, right) => left.lastActivityAt.localeCompare(right.lastActivityAt),
+  const recentAgents = useAgents({
+    where: agent => mode === "workspaces" && onShelves(agent),
+    orderBy: (left, right) =>
+      left.workspace.key.localeCompare(right.workspace.key)
+      || right.lastActivityAt.localeCompare(left.lastActivityAt)
+      || right.createdAt.localeCompare(left.createdAt),
   });
   // A workspace row sorts where its first chat on the row's own shelf sorts, so each shelf keeps the chat order.
   const workspaceShelves = React.useMemo(() => {
@@ -875,22 +880,29 @@ function Inbox(view: Props) {
         if (!reference || !info) continue;
         const row = rows.get(reference.key);
         if (!row) {
-          rows.set(reference.key, { reference, state: info.state, chats: [{ reference: chat, ...info }] });
+          rows.set(reference.key, { reference, state: info.state, chats: [{ reference: chat, settled: info.settled }] });
           continue;
         }
-        row.chats.push({ reference: chat, ...info });
+        row.chats.push({ reference: chat, settled: info.settled });
         // "settled" is last in chatStates, so one unsettled chat (for example a new one) moves the row out of Settled.
         if (chatStates.indexOf(info.state) < chatStates.indexOf(row.state)) row.state = info.state;
       }
     }
-    // A row that needs input opens its agent that has waited longest. Other rows open their first chat in the
-    // row's state, in shelf order. row.chats is never empty, so the last fallback only satisfies the type.
+    // A row that needs input opens its agent that has waited longest (last in recentAgents). Other rows open
+    // their most recently active chat in the row's state (first in recentAgents).
+    const targetByWorkspace = new Map<string, AgentRef>();
+    for (const agent of recentAgents) {
+      const workspaceKey = workspaceByAgent.get(agent.key);
+      if (workspaceKey === undefined) continue;
+      const row = rows.get(workspaceKey);
+      if (!row || chatInfo.get(agent.key)?.state !== row.state) continue;
+      if (row.state === "needsInput" || !targetByWorkspace.has(workspaceKey)) {
+        targetByWorkspace.set(workspaceKey, agent);
+      }
+    }
+    // row.chats is never empty, so the fallback only satisfies the type.
     const targetOf = (row: Omit<WorkspaceRow, "target">) =>
-      (row.state === "needsInput"
-        ? blockedAgents.find(agent => workspaceByAgent.get(agent.key) === row.reference.key)
-        : undefined)
-      ?? row.chats.find(chat => chat.state === row.state)?.reference
-      ?? row.chats[0].reference;
+      targetByWorkspace.get(row.reference.key) ?? row.chats[0].reference;
     const result: Record<Shelf, WorkspaceRow[]> = { inbox: [], working: [], settled: [] };
     const placed = new Set<string>();
     for (const shelf of shelfOrder) {
@@ -902,7 +914,7 @@ function Inbox(view: Props) {
       }
     }
     return result;
-  }, [workspaceGroups, chatStateGroups, shelves, workspaceByAgent, blockedAgents]);
+  }, [workspaceGroups, chatStateGroups, shelves, workspaceByAgent, recentAgents]);
 
   function closePicker() {
     setPicker(false);
