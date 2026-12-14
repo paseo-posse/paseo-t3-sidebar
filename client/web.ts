@@ -4,7 +4,8 @@ import { Platform } from "react-native";
 export function installPopoverStyles() {
   if (Platform.OS !== "web" || typeof document === "undefined") return;
   const style = document.createElement("style");
-  style.textContent = '[data-testid="thread-inbox-project-popover"] input:focus { outline: none; box-shadow: none; }';
+  style.textContent =
+    '[data-testid="thread-inbox-project-popover"] input:focus, [data-testid="thread-inbox-workspace-dialog"] input:focus { outline: none; box-shadow: none; }';
   document.head.append(style);
   return () => style.remove();
 }
@@ -33,12 +34,24 @@ export function attachContextMenu(
     mouseEvent.preventDefault();
     mouseEvent.stopPropagation();
     onOpen({
-      left: Math.max(8, Math.min(mouseEvent.clientX, window.innerWidth - 224)),
-      top: Math.max(8, Math.min(mouseEvent.clientY, window.innerHeight - 340)),
+      left: Math.max(8, Math.min(mouseEvent.clientX, window.innerWidth - 240)),
+      top: Math.max(8, Math.min(mouseEvent.clientY, window.innerHeight - 300)),
     });
   };
   target.addEventListener("contextmenu", openMenu);
   return () => target.removeEventListener("contextmenu", openMenu);
+}
+
+export function attachEscapeKey(active: boolean, onEscape: () => void) {
+  if (!active || Platform.OS !== "web" || typeof window === "undefined") return;
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    onEscape();
+  };
+  window.addEventListener("keydown", onKeyDown, true);
+  return () => window.removeEventListener("keydown", onKeyDown, true);
 }
 
 const SECTION_HEIGHTS_KEY = "thread-inbox.section-heights.v1";
