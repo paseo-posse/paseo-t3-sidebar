@@ -692,10 +692,16 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
   const { colors } = view.theme;
   const compact = view.layout.compact;
   const working = state === "working";
-  const muted = state === "settled" && !selected && !hover;
+  const active = selected || hover;
+  const muted = state === "settled" && !active;
+  const attentionColor = state === "needsInput" ? colors.statusWarning
+    : state === "failed" ? colors.statusDanger
+    : null;
   const status = { settled: "Settled", needsInput: "Needs input", failed: "Failed", working: "Working", done: "Done", idle: "Idle" }[state];
   const actions = kind === "chat" ? "Chat actions" : "Workspace actions";
-  return <View ref={cardRef} style={[s.card, { backgroundColor: selected || hover ? colors.surface2 : "transparent" }]}>
+  return <View ref={cardRef} style={[s.card, { backgroundColor: !attentionColor && active ? colors.surface2 : "transparent" }]}>
+    {attentionColor && <View pointerEvents="none"
+      style={[s.attentionTint, { backgroundColor: attentionColor, opacity: active ? 0.24 : 0.16 }]} />}
     <Pressable accessibilityRole="button"
       accessibilityLabel={[title, item.projectDisplayName, provider?.name, status, !working && age, pullRequest?.label, ...details]
         .filter(Boolean).join(", ")}
@@ -1278,6 +1284,7 @@ const s = StyleSheet.create({
   projectLabel: { flex: 1, fontSize: 13, fontWeight: "500" },
   list: { paddingHorizontal: 6, paddingVertical: 4 },
   card: { flexDirection: "row", marginVertical: 1, borderRadius: 6 },
+  attentionTint: { ...StyleSheet.absoluteFillObject, borderRadius: 6 },
   settledMuted: { opacity: 0.7 },
   rowBody: { flex: 1, minWidth: 0, gap: 2, paddingLeft: 8, paddingRight: 2, paddingVertical: 6 },
   rowBodyCompact: { paddingVertical: 10 },
