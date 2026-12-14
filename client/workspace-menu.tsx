@@ -175,7 +175,7 @@ function DialogShell({ icon, danger = false, title, subtitle, compact, colors, o
   icon: string;
   danger?: boolean;
   title: string;
-  subtitle: React.ReactNode;
+  subtitle?: React.ReactNode;
   compact: boolean;
   colors: Colors;
   onClose: () => void;
@@ -199,7 +199,7 @@ function DialogShell({ icon, danger = false, title, subtitle, compact, colors, o
         </View>
         <View style={s.dialogTitles}>
           <Text numberOfLines={1} style={[s.dialogTitle, { color: colors.foreground }]}>{title}</Text>
-          <View style={s.dialogSubtitleRow}>{subtitle}</View>
+          {subtitle && <View style={s.dialogSubtitleRow}>{subtitle}</View>}
         </View>
       </View>
       <Pressable
@@ -506,28 +506,22 @@ export function WorkspaceMenu({
         compact={compact}
         colors={colors}
         onClose={dismissAll}
-        footer={<View style={[s.footerRow, !isSheet && s.footerSpaceBetween]}>
-          {!isSheet && <Text style={[s.footerHint, { color: colors.foregroundMuted }]}>Enter to save</Text>}
-          <View style={s.footerActions}>
-            <DialogButton label="Cancel" variant="secondary" compact={compact} colors={colors} onPress={dismissAll} />
-            <DialogButton
-              label="Save name"
-              accessibilityLabel="Save workspace name"
-              variant="primary"
-              compact={compact}
-              disabled={!canSave}
-              loading={pendingAction === "rename"}
-              colors={colors}
-              onPress={submitRename}
-            />
-          </View>
+        footer={<View style={s.footerRow}>
+          <DialogButton label="Cancel" variant="secondary" compact={compact} colors={colors} onPress={dismissAll} />
+          <DialogButton
+            label="Save name"
+            accessibilityLabel="Save workspace name"
+            variant="primary"
+            compact={compact}
+            disabled={!canSave}
+            loading={pendingAction === "rename"}
+            colors={colors}
+            onPress={submitRename}
+          />
         </View>}
       >
         <View style={s.fieldGroup}>
-          <View style={s.fieldLabelRow}>
-            <Text style={[s.fieldLabel, { color: colors.foreground }]}>Workspace name</Text>
-            <Text style={[s.fieldHint, { color: colors.foregroundMuted }]}>Shown in all chats</Text>
-          </View>
+          <Text style={[s.fieldLabel, { color: colors.foreground }]}>Workspace name</Text>
           <TextInput
             accessibilityLabel="Workspace name"
             value={renameValue}
@@ -570,14 +564,9 @@ export function WorkspaceMenu({
           <DialogButton label="Done" variant="secondary" compact={compact} colors={colors} onPress={dismissAll} />
         </View>}
       >
-        <View style={s.fieldGroup}>
-          <View style={s.fieldLabelRow}>
-            <Text style={[s.fieldLabel, { color: colors.foreground }]}>Assigned</Text>
-            <Text style={[s.fieldHint, { color: colors.foregroundMuted }]}>
-              {item.labels.length > 0 ? (isSheet ? "Tap × to remove" : "Click × to remove") : "None yet"}
-            </Text>
-          </View>
-          {item.labels.length > 0 ? <View style={s.chipList}>
+        {item.labels.length > 0 && <View style={s.fieldGroup}>
+          <Text style={[s.fieldLabel, { color: colors.foreground }]}>Assigned</Text>
+          <View style={s.chipList}>
             {item.labels.map(label => <LabelChip
               key={label}
               label={label}
@@ -586,19 +575,15 @@ export function WorkspaceMenu({
               colors={colors}
               onRemove={() => void runAction("remove-label", () => paseo.workspaces.ref(workspace).setLabel(label, { assigned: false }))}
             />)}
-          </View> : <Text style={[s.emptyText, { color: colors.foregroundMuted }]}>
-            No labels assigned to this workspace.
-          </Text>}
-        </View>
+          </View>
+        </View>}
 
         <View style={s.fieldGroup}>
-          <View style={s.fieldLabelRow}>
-            <Text style={[s.fieldLabel, { color: colors.foreground }]}>Add label</Text>
-          </View>
+          <Text style={[s.fieldLabel, { color: colors.foreground }]}>Add label</Text>
           <View style={s.inputRow}>
             <TextInput
               accessibilityLabel="New label"
-              placeholder="Add a label..."
+              placeholder="Label name"
               placeholderTextColor={colors.foregroundMuted}
               value={labelInput}
               onChangeText={setLabelInput}
@@ -635,9 +620,7 @@ export function WorkspaceMenu({
         </View>
 
         {labelSuggestions.length > 0 && <View style={s.fieldGroup}>
-          <View style={s.fieldLabelRow}>
-            <Text style={[s.fieldLabel, { color: colors.foreground }]}>Quick add from other workspaces</Text>
-          </View>
+          <Text style={[s.fieldLabel, { color: colors.foreground }]}>Existing labels</Text>
           <View style={s.chipList}>
             {labelSuggestions.map(label => <SuggestChip
               key={label}
@@ -659,9 +642,6 @@ export function WorkspaceMenu({
         icon="Archive"
         danger
         title="Archive workspace?"
-        subtitle={<Text numberOfLines={1} style={[s.dialogSubtitleText, { color: colors.foregroundMuted }]}>
-          Hides workspace and its chats from shelves
-        </Text>}
         compact={compact}
         colors={colors}
         onClose={dismissAll}
@@ -696,7 +676,7 @@ export function WorkspaceMenu({
           </View>
         </View>
         <Text style={[s.archiveBody, { color: colors.foregroundMuted }]}>
-          Archiving removes this workspace and its chats from Inbox, Working, and Settled. You can still restore it from Paseo&apos;s archived workspaces.
+          Removes this workspace and its chats from the sidebar. You can restore it from Paseo&apos;s archived workspaces.
         </Text>
         {!!error && <ErrorBanner message={error} colors={colors} />}
       </DialogShell>;
@@ -937,7 +917,7 @@ const s = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
     gap: 10,
   },
   dialogIconBadge: {
@@ -973,15 +953,10 @@ const s = StyleSheet.create({
     justifyContent: "flex-end",
     gap: 8,
   },
-  footerSpaceBetween: { justifyContent: "space-between" },
-  footerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
-  footerHint: { fontSize: 11 },
 
   // Form controls
   fieldGroup: { gap: 6 },
-  fieldLabelRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   fieldLabel: { fontSize: 12, fontWeight: "500" },
-  fieldHint: { fontSize: 11 },
   textInput: {
     minHeight: 36,
     paddingHorizontal: 10,
@@ -1046,7 +1021,6 @@ const s = StyleSheet.create({
   suggestChipSolid: { borderStyle: "solid" },
   suggestChipText: { fontSize: 11.5, fontWeight: "500" },
   suggestChipTextCompact: { fontSize: 13 },
-  emptyText: { fontSize: 12, lineHeight: 17 },
 
   // Archive impact box & error alert
   impactBox: {
