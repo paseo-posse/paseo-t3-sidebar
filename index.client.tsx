@@ -5,12 +5,13 @@ import {
   getPaseoClient, useAgent, useAgents, useHosts, usePaseo, useProject, useProjects, useWorkspace, useWorkspaces,
   type AgentRef, type PluginClientContext, type PluginHostSummary, type PluginSidebarViewProps, type ProjectRef, type WorkspaceRef,
 } from "@getpaseo/plugin/client";
-import { Icon, ProjectIcon, ProviderIcon, copyText } from "@getpaseo/plugin/client/ui";
+import { Icon, ProjectIcon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
-  attachContextMenu, attachVerticalResizeHandle, getPopoverPosition, installPopoverStyles,
+  attachVerticalResizeHandle, getPopoverPosition, installPopoverStyles,
   loadSectionHeights, loadSidebarMode, saveSectionHeights, saveSidebarMode, type ResizeHandleVisualState,
   type SidebarMode as Mode, type StoredSectionHeights,
 } from "./client/web";
+import { WorkspaceMenu, useCardMenu } from "./client/workspace-menu";
 
 const settledKey = "thread-inbox.settled";
 const MIN_SECTION_HEIGHT = 56;
@@ -557,9 +558,11 @@ function PullRequestIcon({ state, colors }: { state: PullRequestState; colors: C
 
 type FindPullRequest = ReturnType<typeof useWorkspacePullRequests>;
 
-function ThreadRow({ reference, shelf, pendingSettled, hasPendingPermissions, findPullRequest, change, view }: {
+function ThreadRow({ reference, shelf, pendingSettled, hasPendingPermissions, findPullRequest, chatCountByWorkspace, knownLabels, change, view }: {
   reference: AgentRef; shelf: Shelf; pendingSettled: boolean | undefined;
-  hasPendingPermissions: boolean; findPullRequest: FindPullRequest; change: Change; view: Props;
+  hasPendingPermissions: boolean; findPullRequest: FindPullRequest;
+  chatCountByWorkspace: ReadonlyMap<string, number>; knownLabels: readonly string[];
+  change: Change; view: Props;
 }) {
   const agent = useAgent(reference);
   if (!agent) return null;
@@ -569,121 +572,21 @@ function ThreadRow({ reference, shelf, pendingSettled, hasPendingPermissions, fi
     state={shelf === "settled" ? "settled" : activeChatState(agent, hasPendingPermissions)}
     pending={pendingSettled !== undefined} settledFlag={settledFlag} change={change} view={view}
     title={agent.title || "Untitled thread"} provider={agent.provider} activity={agent.lastActivityAt}
+    chatCount={chatCountByWorkspace.get(agent.workspace.key) ?? 1} knownLabels={knownLabels}
     pullRequest={findPullRequest(agent.workspace.hostId, agent.workspace.id)} />;
 }
 
-// The context menu opens on right-click (web), long press (phones), or a named screen reader action (iOS reads its name).
-// Each open remounts the menu, so it starts on its main page with no stale error.
-function useCardMenu(cardRef: React.RefObject<View | null>) {
-  const [menu, setMenu] = React.useState({ open: false, position: { left: 8, top: 8 }, key: 0 });
-  React.useEffect(() => attachContextMenu(cardRef.current, position =>
-    setMenu(previous => ({ open: true, position, key: previous.key + 1 }))), []);
-  const openNative = () => {
-    if (Platform.OS === "web") return;
-    setMenu(previous => ({ ...previous, open: true, key: previous.key + 1 }));
-  };
-  const close = () => setMenu(previous => ({ ...previous, open: false }));
-  return { ...menu, openNative, close };
-}
-
-function WorkspaceMenu({ menu, label, workspace, item, settle, view }: {
-  menu: ReturnType<typeof useCardMenu>; label: string; workspace: WorkspaceRef; item: PluginWorkspaceSnapshot;
-  settle: { label: string; disabled: boolean; run: () => void }; view: Props;
-}) {
-  const { colors } = view.theme;
-  const compact = view.layout.compact;
-  const paseo = usePaseo();
-  const [menuError, setMenuError] = React.useState("");
-  const [menuPage, setMenuPage] = React.useState<"main" | "rename" | "labels" | "archive">("main");
-  const [editValue, setEditValue] = React.useState("");
-  const [menuBusy, setMenuBusy] = React.useState(false);
-  const menuItemStyle = [s.menuItem, compact && s.menuItemCompact];
-  const runAction = async (action: () => Promise<unknown>, close: boolean) => {
-    setMenuBusy(true); setMenuError("");
-    try { await action(); if (close) menu.close(); }
-    catch (cause) { setMenuError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setMenuBusy(false); }
-  };
-  return <Modal transparent visible={menu.open} animationType="fade" onRequestClose={menu.close}>
-    <View style={s.menuBackdrop}>
-      <Pressable accessibilityRole="button" accessibilityLabel={"Close " + label} onPress={menu.close} style={s.menuDismiss} />
-      <View accessibilityViewIsModal style={[s.menu, Platform.OS === "web" ? { position: "absolute", left: menu.position.left, top: menu.position.top } : null, { backgroundColor: colors.surface2, borderColor: colors.border }]}>
-        {menuPage === "main" && <>
-          <Pressable accessibilityRole="button" style={menuItemStyle} disabled={settle.disabled}
-            onPress={() => { menu.close(); settle.run(); }}>
-            <Text style={{ color: colors.foreground }}>{settle.label}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" style={menuItemStyle} disabled={menuBusy}
-            onPress={() => runAction(() => copyText(item.directory), true)}>
-            <Text style={{ color: colors.foreground }}>Copy path</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" style={menuItemStyle} onPress={() => {
-            setEditValue(item.title ?? item.name); setMenuError(""); setMenuPage("rename");
-          }}><Text style={{ color: colors.foreground }}>Rename workspace</Text></Pressable>
-          <Pressable accessibilityRole="button" style={menuItemStyle} disabled={menuBusy}
-            onPress={() => runAction(() => paseo.workspaces.ref(workspace).setPinned(!item.pinnedAt), true)}>
-            <Text style={{ color: colors.foreground }}>{item.pinnedAt ? "Unpin workspace" : "Pin workspace"}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" style={menuItemStyle} onPress={() => {
-            setEditValue(""); setMenuError(""); setMenuPage("labels");
-          }}><Text style={{ color: colors.foreground }}>Labels</Text></Pressable>
-          <Pressable accessibilityRole="button" style={menuItemStyle} onPress={() => {
-            setMenuError(""); setMenuPage("archive");
-          }}><Text style={{ color: colors.foreground }}>Archive workspace</Text></Pressable>
-        </>}
-        {menuPage === "rename" && <>
-          <Text style={[s.message, { color: colors.foregroundMuted }]}>Workspace name</Text>
-          <TextInput accessibilityLabel="Workspace name" value={editValue} onChangeText={setEditValue}
-            autoFocus style={[s.menuInput, compact && s.menuInputCompact, { color: colors.foreground, borderColor: colors.border }]} />
-          <Pressable accessibilityRole="button" accessibilityLabel="Save workspace name" style={menuItemStyle}
-            disabled={menuBusy || !editValue.trim()}
-            onPress={() => runAction(() => paseo.workspaces.ref(workspace).setTitle(editValue.trim()), true)}>
-            <Text style={{ color: colors.foreground }}>Save</Text>
-          </Pressable>
-        </>}
-        {menuPage === "labels" && <>
-          <Text style={[s.message, { color: colors.foregroundMuted }]}>Current workspace labels</Text>
-          {item.labels.map(label => <Pressable key={label} accessibilityRole="button" style={menuItemStyle}
-            disabled={menuBusy} onPress={() => runAction(() => paseo.workspaces.ref(workspace).setLabel(label, { assigned: false }), false)}>
-            <Text style={{ color: colors.foreground }}>Remove {label}</Text>
-          </Pressable>)}
-          <TextInput accessibilityLabel="New label" placeholder="Add label" placeholderTextColor={colors.foregroundMuted}
-            value={editValue} onChangeText={setEditValue} style={[s.menuInput, compact && s.menuInputCompact, { color: colors.foreground, borderColor: colors.border }]} />
-          <Pressable accessibilityRole="button" style={menuItemStyle} disabled={menuBusy || !editValue.trim()}
-            onPress={() => runAction(async () => {
-              await paseo.workspaces.ref(workspace).setLabel(editValue.trim(), { assigned: true });
-              setEditValue("");
-            }, false)}>
-            <Text style={{ color: colors.foreground }}>Add label</Text>
-          </Pressable>
-        </>}
-        {menuPage === "archive" && <>
-          <Text style={[s.message, { color: colors.foreground }]}>Archive this workspace and its chats?</Text>
-          <Pressable accessibilityRole="button" style={menuItemStyle} disabled={menuBusy}
-            onPress={() => runAction(() => paseo.workspaces.ref(workspace).archive(), true)}>
-            <Text style={{ color: colors.statusDanger }}>Archive workspace</Text>
-          </Pressable>
-        </>}
-        {!!menuError && <Text accessibilityRole="alert" style={[s.message, { color: colors.statusDanger }]}>{menuError}</Text>}
-        <Pressable accessibilityRole="button" style={menuItemStyle} onPress={menu.close}>
-          <Text style={{ color: colors.foregroundMuted }}>Cancel</Text>
-        </Pressable>
-      </View>
-    </View>
-  </Modal>;
-}
-
-type RowSettle = { settled: boolean; pending: boolean; menuLabel: string; run: () => void };
+type RowSettle = { settled: boolean; pending: boolean; run: () => void };
 
 // The row that Chats and Workspaces share. The settle button holds its icon and, below it, the time.
 //   [status]  title                    [PR]  [settle]
 //   [project] project name       [provider]    [time]
 // Only chat rows have a provider. details adds row-specific facts to the accessibility label.
-function SidebarRow({ kind, workspace, item, state, title, selected, age, provider, pullRequest, details = [],
+function SidebarRow({ kind, workspace, item, state, title, selected, age, provider, pullRequest, chatCount, knownLabels, details = [],
   onPress, settle, view }: {
   kind: "chat" | "workspace"; workspace: WorkspaceRef; item: PluginWorkspaceSnapshot; state: ChatState;
   title: string; selected: boolean; age: string; provider?: { name: string; hostId: string };
-  pullRequest: WorkspacePullRequest | null; details?: (string | null)[];
+  pullRequest: WorkspacePullRequest | null; chatCount: number; knownLabels: readonly string[]; details?: (string | null)[];
   onPress: () => void; settle: RowSettle; view: Props;
 }) {
   const [hover, setHover] = React.useState(false);
@@ -692,7 +595,7 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
   const { colors } = view.theme;
   const compact = view.layout.compact;
   const working = state === "working";
-  const active = selected || hover;
+  const active = selected || hover || menu.open;
   const muted = state === "settled" && !active;
   const attentionColor = state === "needsInput" ? colors.statusWarning
     : state === "failed" ? colors.statusDanger
@@ -724,8 +627,8 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
         {provider && <ProviderIcon provider={provider.name} hostId={provider.hostId} size={13} color={colors.foregroundMuted} />}
       </View>
     </Pressable>
-    <WorkspaceMenu key={menu.key} menu={menu} label={kind + " menu"} workspace={workspace} item={item} view={view}
-      settle={{ label: settle.menuLabel, disabled: settle.pending, run: settle.run }} />
+    <WorkspaceMenu key={menu.key} menu={menu} kind={kind} title={title} workspace={workspace} item={item}
+      chatCount={chatCount} knownLabels={knownLabels} view={view} settle={settle} />
     <Pressable accessibilityRole="button" accessibilityLabel={(settle.settled ? "Restore " : "Settle ") + title}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
       disabled={settle.pending} onPress={settle.run}
@@ -741,24 +644,27 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
   </View>;
 }
 
-function ThreadCard({ reference, workspace, state, pending, settledFlag, change, view, title, provider, activity, pullRequest }: {
+function ThreadCard({ reference, workspace, state, pending, settledFlag, change, view, title, provider, activity, chatCount, knownLabels, pullRequest }: {
   reference: AgentRef; workspace: WorkspaceRef; state: ChatState; pending: boolean; settledFlag: boolean;
-  change: Change; view: Props; title: string; provider: string; activity: string; pullRequest: WorkspacePullRequest | null;
+  change: Change; view: Props; title: string; provider: string; activity: string; chatCount: number;
+  knownLabels: readonly string[]; pullRequest: WorkspacePullRequest | null;
 }) {
   const item = useWorkspace(workspace);
   if (!item) return null;
   return <SidebarRow kind="chat" workspace={workspace} item={item} state={state} title={title}
     selected={view.active.agent?.key === reference.key} age={formatAge(activity)}
     provider={{ name: provider, hostId: reference.hostId }} pullRequest={pullRequest}
+    chatCount={chatCount} knownLabels={knownLabels}
     onPress={() => view.navigation.openAgent(reference)} view={view} settle={{
-      settled: settledFlag, pending, menuLabel: settledFlag ? "Restore thread" : "Settle thread",
+      settled: settledFlag, pending,
       run: () => change(reference, !settledFlag, title),
     }} />;
 }
 
 // One row per workspace: the most urgent state of its chats, and its PR.
-function WorkspaceCard({ row, pending, pullRequest, settleWorkspace, view }: {
+function WorkspaceCard({ row, pending, pullRequest, chatCount, knownLabels, settleWorkspace, view }: {
   row: WorkspaceRow; pending: boolean; pullRequest: WorkspacePullRequest | null;
+  chatCount: number; knownLabels: readonly string[];
   settleWorkspace: (row: WorkspaceRow, settled: boolean, title: string) => Promise<boolean>; view: Props;
 }) {
   const item = useWorkspace(row.reference);
@@ -783,10 +689,10 @@ function WorkspaceCard({ row, pending, pullRequest, settleWorkspace, view }: {
   const chatText = row.chats.length === 1 ? "1 chat" : row.chats.length + " chats";
   return <SidebarRow kind="workspace" workspace={row.reference} item={item} state={row.state} title={title}
     selected={selected} age={formatAge(item.statusEnteredAt ?? item.lastPromptAt ?? item.createdAt)}
-    pullRequest={pullRequest} details={[chatText, targetTitle && "opens " + targetTitle]}
+    pullRequest={pullRequest} chatCount={chatCount} knownLabels={knownLabels}
+    details={[chatText, targetTitle && "opens " + targetTitle]}
     onPress={() => view.navigation.openAgent(row.target)} view={view} settle={{
       settled: settledFlag, pending, run: toggleSettled,
-      menuLabel: (settledFlag ? "Restore workspace, " : "Settle workspace, ") + chatText,
     }} />;
 }
 
@@ -880,6 +786,19 @@ function Inbox(view: Props) {
     }
     return lookup;
   }, [visibleAgentGroups]);
+  const chatCountByWorkspace = React.useMemo(() => {
+    const lookup = new Map<string, number>();
+    for (const group of visibleAgentGroups) lookup.set(group.key, group.items.length);
+    return lookup;
+  }, [visibleAgentGroups]);
+  const labeledWorkspaces = useWorkspaces({
+    where: item => !item.background && item.labels.length > 0,
+    groupBy: item => item.labels,
+  });
+  const knownLabels = React.useMemo(
+    () => labeledWorkspaces.map(group => group.key).filter(Boolean).sort((left, right) => left.localeCompare(right)),
+    [labeledWorkspaces],
+  );
   const isSettled = (key: string, stored: unknown) => pending.get(key) ?? (stored === true);
   const needsInput = (agent: PluginAgentSnapshot) =>
     isWaitingForInput(agent, hasPendingPermissions(agent.hostId, agent.id));
@@ -1132,11 +1051,13 @@ function Inbox(view: Props) {
   const settledCount = shelfCount("settled");
   const rows = (shelf: Shelf) => mode === "workspaces" ? workspaceShelves[shelf].map(row =>
     <WorkspaceCard key={row.reference.key} row={row} view={view} settleWorkspace={settleWorkspace}
+      chatCount={chatCountByWorkspace.get(row.reference.key) ?? row.chats.length} knownLabels={knownLabels}
       pullRequest={findPullRequest(row.reference.hostId, row.reference.id)}
       pending={row.chats.some(chat => pending.has(chat.reference.key))} />)
     : shelves.find(group => group.key === shelf)?.items.map(reference =>
     <ThreadRow key={reference.key} reference={reference} shelf={shelf} pendingSettled={pending.get(reference.key)}
       hasPendingPermissions={hasPendingPermissions(reference.hostId, reference.id)} findPullRequest={findPullRequest}
+      chatCountByWorkspace={chatCountByWorkspace} knownLabels={knownLabels}
       change={change} view={view} />);
 
   return <View testID="thread-inbox-layout"
@@ -1256,12 +1177,6 @@ const s = StyleSheet.create({
   panelCompact: { paddingBottom: 12 },
   menuBackdrop: { flex: 1, justifyContent: "center", padding: 8 },
   menuDismiss: { ...StyleSheet.absoluteFillObject },
-  menu: { width: 216, alignSelf: "center", borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingVertical: 6 },
-  menuHeading: { paddingHorizontal: 16, paddingVertical: 8, fontSize: 12 },
-  menuItem: { minHeight: 32, justifyContent: "center", paddingHorizontal: 16 },
-  menuItemCompact: { minHeight: 44 },
-  menuInput: { minHeight: 38, marginHorizontal: 16, paddingHorizontal: 8, borderWidth: 1, borderRadius: 6 },
-  menuInputCompact: { minHeight: 44 },
   grow: { flex: 1, minWidth: 0 },
   sectionHeader: { flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 14, paddingRight: 10 },
   filterIconButton: { width: 26, height: 26, borderRadius: 6, alignItems: "center", justifyContent: "center" },
