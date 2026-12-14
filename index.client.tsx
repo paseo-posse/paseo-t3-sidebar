@@ -1127,7 +1127,7 @@ function Inbox(view: Props) {
               selected={selectedProject?.key === project.key} pick={name => { setScope({ key: project.key, name }); closePicker(); }} />)}
             {matchingProjects.length === 0 && projectQuery !== "" && !"all projects".includes(projectQuery) &&
               <Text style={[s.message, { color: colors.foregroundMuted }]}>No matching projects</Text>}
-            {projects.length === 0 && <Text style={[s.message, { color: colors.foregroundMuted }]}>No projects yet</Text>}
+            {projects.length === 0 && <Text style={[s.message, { color: colors.foregroundMuted }]}>No projects</Text>}
           </ScrollView>
         </View>
       </View>
@@ -1164,7 +1164,7 @@ function Inbox(view: Props) {
       >
         {rows("settled")}
         {settledCount === 0 && <Text style={[s.message, { color: colors.foregroundMuted }]}>
-          {"No settled " + (mode === "workspaces" ? "workspaces" : "chats") + (selectedProject ? " in this project" : " yet")}
+          {"No settled " + (mode === "workspaces" ? "workspaces" : "chats") + (selectedProject ? " in this project" : "")}
         </Text>}
       </ScrollView>}
     </View>
