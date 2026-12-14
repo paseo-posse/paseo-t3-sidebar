@@ -634,12 +634,12 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
     </Pressable>
     <WorkspaceMenu key={menu.key} menu={menu} kind={kind} title={title} workspace={workspace} item={item}
       chatCount={chatCount} knownLabels={knownLabels} view={view} settle={settle} />
-    {/* The pin is not a button and the row label already says "Pinned", so it is hidden from accessibility. */}
+    {/* A click on the pin opens the row. The row label already says "Pinned", so the pin is hidden from accessibility. */}
     <Pressable accessible={!pinGuard} focusable={!pinGuard}
       accessibilityRole={pinGuard ? undefined : "button"}
       accessibilityLabel={pinGuard ? undefined : (settle.settled ? "Restore " : "Settle ") + title}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
-      disabled={settle.pending} onPress={pinGuard ? undefined : settle.run}
+      disabled={settle.pending} onPress={pinGuard ? onPress : settle.run}
       style={[s.action, compact && s.actionCompact, muted && s.settledMuted]}>
       <View style={[s.line, settle.pending && { opacity: 0.45 }]}>
         <Icon name={pinGuard ? "Pin" : settle.settled ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />

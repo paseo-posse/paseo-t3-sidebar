@@ -4,7 +4,7 @@ The Chats list shows every chat, including subagents. Agents started as backgrou
 
 Use the Chats / Workspaces toggle to show one row per chat or one row per workspace. A workspace row shows the most urgent state of its chats. Selecting it opens the most recently active chat in that state. When chats need input, it opens the chat that asked, or of several, the one with the oldest last activity. That is usually the one that has waited longest. Settling a workspace row settles all of its chats. If that workspace is open on desktop, the project's New workspace screen opens. On mobile, the sidebar stays open.
 
-Use the checkmark on a chat to settle it. Settled chats remain accessible in the Settled section and can be restored. Chat and workspace rows use the same two-line layout: a status icon, the title, and a pull request icon, then the project name. Chat rows also show the provider icon. The time shows below the checkmark.
+Use the checkmark on a chat to settle it. Settled chats remain accessible in the Settled section and can be restored. Chat and workspace rows use the same two-line layout: a status icon, the title, and a pull request icon, then the project name. Chat rows also show the provider icon. The time shows below the checkmark. A pinned workspace row shows a pin in place of the checkmark and is settled from its menu. Chat rows of a pinned workspace show a small pin beside the project name.
 
 Requires Paseo 0.21.2 or later. Select T3-Sidebar under Settings > Sidebar. Navigation and chat search use Paseo's standard sidebar controls.
 
