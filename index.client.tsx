@@ -601,12 +601,16 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
     : state === "failed" ? colors.statusDanger
     : null;
   const status = { settled: "Settled", needsInput: "Needs input", failed: "Failed", working: "Working", done: "Done", idle: "Idle" }[state];
+  // The pin belongs to the workspace. A pinned workspace row shows it in place of the settle button, so a click
+  // cannot settle it. The context menu still settles it. Chat rows show the pin beside the project name instead.
+  const pinned = item.pinnedAt !== null;
+  const pinGuard = pinned && kind === "workspace" && !settle.settled;
   const actions = kind === "chat" ? "Chat actions" : "Workspace actions";
   return <View ref={cardRef} style={[s.card, { backgroundColor: !attentionColor && active ? colors.surface2 : "transparent" }]}>
     {attentionColor && <View pointerEvents="none"
       style={[s.attentionTint, { backgroundColor: attentionColor, opacity: active ? 0.24 : 0.16 }]} />}
     <Pressable accessibilityRole="button"
-      accessibilityLabel={[title, item.projectDisplayName, provider?.name, status, !working && age, pullRequest?.label, ...details]
+      accessibilityLabel={[title, item.projectDisplayName, pinned && "Pinned", provider?.name, status, !working && age, pullRequest?.label, ...details]
         .filter(Boolean).join(", ")}
       accessibilityState={{ selected }} onPress={onPress} onLongPress={menu.openNative}
       accessibilityActions={Platform.OS === "web" ? undefined : [{ name: actions, label: actions }]}
@@ -624,17 +628,21 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
       <View style={[s.line, s.metaLine]}>
         <View style={s.iconSlot}><ProjectIcon project={item.project} size={14} /></View>
         <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{item.projectDisplayName}</Text>
+        {pinned && kind === "chat" && <Icon name="Pin" size={12} color={colors.foregroundMuted} />}
         {provider && <ProviderIcon provider={provider.name} hostId={provider.hostId} size={13} color={colors.foregroundMuted} />}
       </View>
     </Pressable>
     <WorkspaceMenu key={menu.key} menu={menu} kind={kind} title={title} workspace={workspace} item={item}
       chatCount={chatCount} knownLabels={knownLabels} view={view} settle={settle} />
-    <Pressable accessibilityRole="button" accessibilityLabel={(settle.settled ? "Restore " : "Settle ") + title}
+    {/* The pin is not a button and the row label already says "Pinned", so it is hidden from accessibility. */}
+    <Pressable accessible={!pinGuard} focusable={!pinGuard}
+      accessibilityRole={pinGuard ? undefined : "button"}
+      accessibilityLabel={pinGuard ? undefined : (settle.settled ? "Restore " : "Settle ") + title}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
-      disabled={settle.pending} onPress={settle.run}
+      disabled={settle.pending} onPress={pinGuard ? undefined : settle.run}
       style={[s.action, compact && s.actionCompact, muted && s.settledMuted]}>
       <View style={[s.line, settle.pending && { opacity: 0.45 }]}>
-        <Icon name={settle.settled ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
+        <Icon name={pinGuard ? "Pin" : settle.settled ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
       </View>
       <View style={[s.line, s.metaLine]}>
         {working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} />
