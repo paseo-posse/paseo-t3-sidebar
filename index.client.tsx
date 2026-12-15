@@ -21,6 +21,8 @@ const snoozedKey = "thread-inbox.snoozedUntil";
 // setTimeout overflows above this delay (about 24.8 days).
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const MIN_SECTION_HEIGHT = 56;
+// The largest share of the sections area that a desktop drawer takes before the user resizes it.
+const AUTO_SECTION_SHARE = 0.35;
 type Props = PluginSidebarViewProps;
 type Colors = Props["theme"]["colors"];
 const shelfOrder = ["inbox", "working", "snoozed", "settled"] as const;
@@ -357,163 +359,17 @@ function activeChatState(agent: PluginAgentSnapshot, hasPendingPermissions: bool
 
 type DragSnapshot = {
   target: ResizableSection;
-  workingShown: boolean;
-  settledOpen: boolean;
-  startInbox: number;
-  startWorking: number;
-  startSettled: number;
-  settledCappedBelowAuto: boolean;
-  initialStored: StoredSectionHeights;
-  minEach: number;
+  startHeight: number;
+  maxHeight: number;
+  stored: StoredSectionHeights;
+  // The stored heights with the other section held at its drawn height where it could otherwise grow during the drag.
+  held: StoredSectionHeights;
 };
 
-function clamp(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), max);
-}
-
-function resolveSectionHeights({
-  sectionsHeight,
-  fixedChromeHeight,
-  workingShown,
-  settledOpen,
-  stored,
-}: {
-  sectionsHeight: number;
-  fixedChromeHeight: number;
-  workingShown: boolean;
-  settledOpen: boolean;
-  stored: StoredSectionHeights;
-}) {
-  const empty = {
-    workingHeight: null as number | null,
-    settledHeight: null as number | null,
-    workingMaxAuto: null as number | null,
-    settledMaxAuto: null as number | null,
-    autoCap: null as number | null,
-  };
-  if (sectionsHeight <= 0) {
-    return {
-      ...empty,
-      workingHeight: workingShown && stored.working !== null ? Math.max(MIN_SECTION_HEIGHT, stored.working) : null,
-      settledHeight: settledOpen && stored.settled !== null ? Math.max(MIN_SECTION_HEIGHT, stored.settled) : null,
-    };
-  }
-  const budget = Math.max(0, sectionsHeight - fixedChromeHeight);
-  const openCount = 1 + (workingShown ? 1 : 0) + (settledOpen ? 1 : 0);
-  const minEach = Math.min(MIN_SECTION_HEIGHT, Math.floor(budget / openCount));
-  const autoCap = Math.max(minEach, Math.floor(budget * 0.4));
-
-  if (!workingShown && !settledOpen) return { ...empty, autoCap };
-
-  if (workingShown !== settledOpen) {
-    const maxSingle = Math.max(minEach, budget - minEach);
-    const storedHeight = workingShown ? stored.working : stored.settled;
-    const height = storedHeight !== null ? clamp(storedHeight, minEach, maxSingle) : null;
-    const maxAuto = storedHeight === null ? Math.min(autoCap, maxSingle) : null;
-    return workingShown
-      ? { ...empty, workingHeight: height, workingMaxAuto: maxAuto, autoCap }
-      : { ...empty, settledHeight: height, settledMaxAuto: maxAuto, autoCap };
-  }
-
-  const maxCombined = Math.max(2 * minEach, budget - minEach);
-  if (stored.working !== null && stored.settled !== null) {
-    const working = Math.max(minEach, stored.working);
-    const settled = Math.max(minEach, stored.settled);
-    if (working + settled <= maxCombined) {
-      return { ...empty, workingHeight: working, settledHeight: settled, autoCap };
-    }
-    const extra = maxCombined - 2 * minEach;
-    const workingExcess = working - minEach;
-    const totalExcess = workingExcess + (settled - minEach);
-    const workingHeight = totalExcess > 0
-      ? minEach + Math.round((extra * workingExcess) / totalExcess)
-      : minEach + Math.floor(extra / 2);
-    return { ...empty, workingHeight, settledHeight: maxCombined - workingHeight, autoCap };
-  }
-
-  if (stored.working !== null || stored.settled !== null) {
-    const maxFixed = Math.max(minEach, budget - 2 * minEach);
-    const fixed = clamp(stored.working ?? stored.settled ?? minEach, minEach, maxFixed);
-    const otherMaxAuto = Math.min(autoCap, Math.max(minEach, budget - minEach - fixed));
-    return stored.working !== null
-      ? { ...empty, workingHeight: fixed, settledMaxAuto: otherMaxAuto, autoCap }
-      : { ...empty, settledHeight: fixed, workingMaxAuto: otherMaxAuto, autoCap };
-  }
-
-  const sharedAutoCap = Math.min(autoCap, Math.max(minEach, Math.floor((budget - minEach) / 2)));
-  return { ...empty, workingMaxAuto: sharedAutoCap, settledMaxAuto: sharedAutoCap, autoCap };
-}
-
-function computeDragResize(snapshot: DragSnapshot, deltaY: number): StoredSectionHeights {
-  const {
-    target, workingShown, settledOpen, startInbox, startWorking, startSettled,
-    settledCappedBelowAuto, initialStored, minEach,
-  } = snapshot;
-  const total = startInbox + startWorking + startSettled;
-
-  if (target === "working") {
-    if (!settledOpen) {
-      const rawWorking = startWorking - deltaY;
-      if (initialStored.working === null && rawWorking < minEach) return initialStored;
-      const maxWorking = Math.max(minEach, total - minEach);
-      return {
-        working: Math.round(clamp(rawWorking, minEach, maxWorking)),
-        settled: initialStored.settled,
-      };
-    }
-
-    const anchorSettled = initialStored.settled !== null || (deltaY > 0 && settledCappedBelowAuto);
-    const anchoredSettled = anchorSettled ? Math.round(Math.max(minEach, startSettled)) : null;
-
-    if (deltaY <= 0) {
-      const rawWorking = startWorking - deltaY;
-      if (initialStored.working === null && rawWorking < minEach) {
-        return { working: null, settled: anchoredSettled };
-      }
-      const maxWorking = Math.max(minEach, total - minEach - Math.max(minEach, startSettled));
-      return {
-        working: Math.round(clamp(rawWorking, minEach, maxWorking)),
-        settled: anchoredSettled,
-      };
-    }
-
-    const workingShrink = Math.min(deltaY, Math.max(0, startWorking - minEach));
-    const nextWorking = Math.round(Math.max(minEach, startWorking - workingShrink));
-    const overflow = deltaY - workingShrink;
-    if (overflow > 0 && startSettled > minEach) {
-      const settledShrink = Math.min(overflow, startSettled - minEach);
-      return {
-        working: nextWorking,
-        settled: Math.round(Math.max(minEach, startSettled - settledShrink)),
-      };
-    }
-    return { working: nextWorking, settled: anchoredSettled };
-  }
-
-  const rawSettled = startSettled - deltaY;
-  if (initialStored.settled === null && rawSettled < minEach) {
-    return initialStored;
-  }
-
-  if (!workingShown) {
-    const maxSettled = Math.max(minEach, total - minEach);
-    return {
-      working: initialStored.working,
-      settled: Math.round(clamp(rawSettled, minEach, maxSettled)),
-    };
-  }
-
-  const maxSettled = Math.max(minEach, total - 2 * minEach);
-  const nextSettled = Math.round(clamp(rawSettled, minEach, maxSettled));
-
-  if (initialStored.working === null) {
-    return { working: null, settled: nextSettled };
-  }
-
-  const settledDelta = nextSettled - startSettled;
-  const maxWorking = Math.max(minEach, total - minEach - nextSettled);
-  const nextWorking = Math.round(clamp(startWorking - settledDelta, minEach, maxWorking));
-  return { working: nextWorking, settled: nextSettled };
+function computeDragResize({ target, startHeight, maxHeight, stored, held }: DragSnapshot, deltaY: number): StoredSectionHeights {
+  const height = Math.min(Math.max(Math.round(startHeight - deltaY), MIN_SECTION_HEIGHT), maxHeight);
+  // A drag that cannot move the section keeps an automatic section automatic.
+  return height === startHeight ? stored : { ...held, [target]: height };
 }
 
 function SectionResizeHandle({ label, colors, onStart, onMove, onEnd, onReset, onStep }: {
@@ -837,9 +693,7 @@ function Inbox(view: Props) {
   const [snoozedOpen, setSnoozedOpen] = React.useState(false);
   const [settledOpen, setSettledOpen] = React.useState(false);
   const [sectionHeights, setSectionHeights] = React.useState<StoredSectionHeights>(loadSectionHeights);
-  const [sectionsHeight, setSectionsHeight] = React.useState(0);
-  const [errorHeight, setErrorHeight] = React.useState(0);
-  const measuredHeightsRef = React.useRef({ inbox: 0, working: 0, settled: 0 });
+  const measuredHeightsRef = React.useRef({ sections: 0, inbox: 0, working: 0, settled: 0, settledContent: 0 });
   const dragRef = React.useRef<{ snapshot: DragSnapshot; latest: StoredSectionHeights | null } | null>(null);
   const [error, setError] = React.useState("");
   const [pending, setPending] = React.useState<ReadonlyMap<string, boolean>>(new Map());
@@ -1207,59 +1061,30 @@ function Inbox(view: Props) {
   const workingCount = shelfCount("working");
   const workingShown = workingCount > 0 && workingOpen;
   const resizable = Platform.OS === "web" && !view.layout.compact;
-  const toggleHeight = view.layout.compact ? 44 : 36;
   const snoozedCount = shelfCount("snoozed");
-  // The Snoozed drawer is not resizable. It takes its content height up to autoCap and shrinks first, so only its
-  // toggle counts as fixed.
-  const fixedChromeHeight = (workingCount > 0 ? toggleHeight : 0) + (snoozedCount > 0 ? toggleHeight : 0) + toggleHeight
-    + (error ? errorHeight : 0);
-  const resolvedHeights = resizable
-    ? resolveSectionHeights({
-        sectionsHeight,
-        fixedChromeHeight,
-        workingShown,
-        settledOpen,
-        stored: sectionHeights,
-      })
-    : { workingHeight: null, settledHeight: null, workingMaxAuto: null, settledMaxAuto: null, autoCap: null };
 
-  React.useEffect(() => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    if (drag.snapshot.workingShown === workingShown && drag.snapshot.settledOpen === settledOpen) return;
-    dragRef.current = null;
-    if (drag.latest) saveSectionHeights(drag.latest);
-  }, [workingShown, settledOpen]);
-
-  const captureDragSnapshot = (target: ResizableSection): DragSnapshot | null => {
-    const { inbox: startInbox, working, settled } = measuredHeightsRef.current;
-    const startWorking = workingShown ? working : 0;
-    const startSettled = settledOpen ? settled : 0;
-    const openCount = 1 + (workingShown ? 1 : 0) + (settledOpen ? 1 : 0);
-    const total = startInbox + startWorking + startSettled;
-    if (total <= 0) return null;
-    const settledCappedBelowAuto = settledOpen
-      && sectionHeights.settled === null
-      && resolvedHeights.settledMaxAuto !== null
-      && resolvedHeights.autoCap !== null
-      && resolvedHeights.settledMaxAuto < resolvedHeights.autoCap
-      && startSettled >= resolvedHeights.settledMaxAuto - 1;
+  const captureDragSnapshot = (target: ResizableSection): DragSnapshot => {
+    const { sections, inbox, working, settled, settledContent } = measuredHeightsRef.current;
+    const held = { ...sectionHeights };
+    // A stored height can be taller than the drawn one when the sidebar is short.
+    if (target === "settled" && workingShown && held.working !== null) held.working = Math.round(working);
+    // An automatic Settled section that is short of space would grow as Working shrinks, and the Working handle would
+    // not follow the pointer.
+    const settledSqueezed = inbox <= MIN_SECTION_HEIGHT + 1
+      && settled + 1 < Math.min(settledContent, sections * AUTO_SECTION_SHARE);
+    if (target === "working" && settledOpen && (held.settled !== null || settledSqueezed)) held.settled = Math.round(settled);
+    const startHeight = Math.round(target === "working" ? working : settled);
     return {
       target,
-      workingShown,
-      settledOpen,
-      startInbox,
-      startWorking,
-      startSettled,
-      settledCappedBelowAuto,
-      initialStored: sectionHeights,
-      minEach: Math.min(MIN_SECTION_HEIGHT, Math.floor(total / openCount)),
+      startHeight,
+      maxHeight: startHeight + Math.max(0, Math.floor(inbox - MIN_SECTION_HEIGHT)),
+      stored: sectionHeights,
+      held,
     };
   };
 
   const beginResize = (target: ResizableSection) => {
-    const snapshot = captureDragSnapshot(target);
-    dragRef.current = snapshot ? { snapshot, latest: null } : null;
+    dragRef.current = { snapshot: captureDragSnapshot(target), latest: null };
   };
 
   const updateResize = (deltaY: number) => {
@@ -1276,6 +1101,9 @@ function Inbox(view: Props) {
     if (drag?.latest) saveSectionHeights(drag.latest);
   };
 
+  // The snapshot does not apply after a section opens or closes.
+  React.useEffect(finishResize, [workingShown, settledOpen]);
+
   const commitHeights = (next: StoredSectionHeights) => {
     setSectionHeights(next);
     saveSectionHeights(next);
@@ -1286,14 +1114,12 @@ function Inbox(view: Props) {
   };
 
   const stepResize = (target: ResizableSection, deltaY: number) => {
-    const snapshot = captureDragSnapshot(target);
-    if (snapshot) commitHeights(computeDragResize(snapshot, deltaY));
+    commitHeights(computeDragResize(captureDragSnapshot(target), deltaY));
   };
 
-  const drawerStyle = (height: number | null, maxAuto: number | null) =>
-    height !== null ? [s.drawerFixed, { height }]
-      : maxAuto !== null ? [s.drawerAuto, { maxHeight: maxAuto }]
-      : s.drawer;
+  const drawerStyle = (height: number | null) => !resizable ? s.drawer
+    : height === null ? s.drawerAuto
+    : [s.drawerSized, { flexBasis: height }];
   const renderHandle = (target: ResizableSection, label: string) => (
     <SectionResizeHandle
       label={label}
@@ -1393,12 +1219,9 @@ function Inbox(view: Props) {
         </View>
       </View>
     </Modal>
-    <View style={s.sections} onLayout={event => setSectionsHeight(event.nativeEvent.layout.height)}>
+    <View style={s.sections} onLayout={event => { measuredHeightsRef.current.sections = event.nativeEvent.layout.height; }}>
       <ScrollView
-        // On short compact screens the drawers shrink before the Inbox list drops below one row. On desktop, the
-        // section heights leave the Inbox one row, but they do not count the Snoozed drawer, so the Inbox keeps
-        // the row while that drawer is open.
-        style={[s.inboxScroll, (view.layout.compact || (snoozedCount > 0 && snoozedOpen)) && { minHeight: MIN_SECTION_HEIGHT }]}
+        style={s.inboxScroll}
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
         onLayout={event => { measuredHeightsRef.current.inbox = event.nativeEvent.layout.height; }}
@@ -1406,13 +1229,12 @@ function Inbox(view: Props) {
         {rows("inbox")}
       </ScrollView>
       {!!error && <Text accessibilityRole="alert" accessibilityLiveRegion="polite"
-        onLayout={event => setErrorHeight(event.nativeEvent.layout.height)}
         style={[s.message, { color: colors.statusDanger }]}>{error}</Text>}
       {workingCount > 0 && <>
         {resizable && workingOpen && renderHandle("working", "Resize Working section")}
         <ShelfButton label="Working" count={workingCount} open={workingOpen} toggle={() => setWorkingOpen(open => !open)} view={view} />
         {workingOpen && <ScrollView
-          style={drawerStyle(resolvedHeights.workingHeight, resolvedHeights.workingMaxAuto)}
+          style={drawerStyle(sectionHeights.working)}
           contentContainerStyle={s.list}
           onLayout={event => { measuredHeightsRef.current.working = event.nativeEvent.layout.height; }}
         >{rows("working")}</ScrollView>}
@@ -1420,7 +1242,7 @@ function Inbox(view: Props) {
       {snoozedCount > 0 && <>
         <ShelfButton label="Snoozed" count={snoozedCount} open={snoozedOpen} toggle={() => setSnoozedOpen(open => !open)} view={view} />
         {snoozedOpen && <ScrollView
-          style={[s.drawer, resolvedHeights.autoCap !== null && { maxHeight: resolvedHeights.autoCap }]}
+          style={drawerStyle(null)}
           contentContainerStyle={s.list}
           keyboardShouldPersistTaps="handled"
         >{rows("snoozed")}</ScrollView>}
@@ -1428,10 +1250,11 @@ function Inbox(view: Props) {
       {resizable && settledOpen && renderHandle("settled", "Resize Settled section")}
       <ShelfButton label="Settled" count={settledCount} open={settledOpen} toggle={() => setSettledOpen(open => !open)} view={view} />
       {settledOpen && <ScrollView
-        style={drawerStyle(resolvedHeights.settledHeight, resolvedHeights.settledMaxAuto)}
+        style={drawerStyle(sectionHeights.settled)}
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
         onLayout={event => { measuredHeightsRef.current.settled = event.nativeEvent.layout.height; }}
+        onContentSizeChange={(_width, height) => { measuredHeightsRef.current.settledContent = height; }}
       >
         {rows("settled")}
         {settledCount === 0 && <Text style={[s.message, { color: colors.foregroundMuted }]}>
@@ -1493,13 +1316,16 @@ const s = StyleSheet.create({
   toggle: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderTopWidth: StyleSheet.hairlineWidth },
   label: { fontSize: 12, fontWeight: "500" },
   sections: { flex: 1, minHeight: 0 },
-  inboxScroll: { flex: 1, minHeight: 0, minWidth: 0 },
+  // The drawers shrink before the Inbox list drops below one row.
+  inboxScroll: { flex: 1, minHeight: MIN_SECTION_HEIGHT, minWidth: 0 },
   resizeAnchor: { height: 0, zIndex: 10, overflow: "visible" },
   resizeHitArea: { position: "absolute", top: -4, left: 0, right: 0, height: 9, justifyContent: "center" },
   resizeLine: { height: 2, backgroundColor: "transparent" },
   drawer: { flexGrow: 0, flexShrink: 1, maxHeight: "40%" },
-  drawerAuto: { flexGrow: 0 },
-  drawerFixed: { flexGrow: 0, flexShrink: 0 },
+  // Desktop drawers. The large flexShrink makes automatic drawers give up their space before a section that the user
+  // has resized.
+  drawerAuto: { flexGrow: 0, flexShrink: 1000, minHeight: MIN_SECTION_HEIGHT, maxHeight: `${AUTO_SECTION_SHARE * 100}%` },
+  drawerSized: { flexGrow: 0, flexShrink: 1, minHeight: MIN_SECTION_HEIGHT },
   message: { padding: 8, fontSize: 12 },
 });
 
