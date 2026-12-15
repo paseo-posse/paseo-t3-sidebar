@@ -578,19 +578,22 @@ function ThreadRow({ reference, shelf, pendingSettled, hasPendingPermissions, fi
 }
 
 type RowSettle = { settled: boolean; pending: boolean; run: () => void };
+type RowUnpin = { pending: boolean; run: () => void };
 
-// The row that Chats and Workspaces share. The settle button holds its icon and, below it, the time.
-//   [status]  title                    [PR]  [settle]
-//   [project] project name       [provider]    [time]
-// Only chat rows have a provider. details adds row-specific facts to the accessibility label.
+// The row that Chats and Workspaces share. The settle button fills the end of the row, after a divider.
+//   [status]  title                     [PR] | [settle]
+//   [project] project name   [provider] [time] |
+// Only chat rows have a provider, and only workspace rows can unpin. details adds row-specific facts to the
+// accessibility label.
 function SidebarRow({ kind, workspace, item, state, title, selected, age, provider, pullRequest, chatCount, knownLabels, details = [],
-  onPress, settle, view }: {
+  onPress, settle, unpin, view }: {
   kind: "chat" | "workspace"; workspace: WorkspaceRef; item: PluginWorkspaceSnapshot; state: ChatState;
   title: string; selected: boolean; age: string; provider?: { name: string; hostId: string };
   pullRequest: WorkspacePullRequest | null; chatCount: number; knownLabels: readonly string[]; details?: (string | null)[];
-  onPress: () => void; settle: RowSettle; view: Props;
+  onPress: () => void; settle: RowSettle; unpin?: RowUnpin; view: Props;
 }) {
   const [hover, setHover] = React.useState(false);
+  const [actionHover, setActionHover] = React.useState(false);
   const cardRef = React.useRef<View>(null);
   const menu = useCardMenu(cardRef);
   const { colors } = view.theme;
@@ -603,9 +606,12 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
     : null;
   const status = { settled: "Settled", needsInput: "Needs input", failed: "Failed", working: "Working", done: "Done", idle: "Idle" }[state];
   // The pin belongs to the workspace. A pinned workspace row shows it in place of the settle button, so a click
-  // cannot settle it. The context menu still settles it. Chat rows show the pin beside the project name instead.
+  // unpins the workspace and cannot settle it. The context menu still settles it. Chat rows show the pin beside
+  // the project name instead.
   const pinned = item.pinnedAt !== null;
-  const pinGuard = pinned && kind === "workspace" && !settle.settled;
+  const unpinAction = pinned && !settle.settled ? unpin : undefined;
+  const actionPending = unpinAction ? unpinAction.pending : settle.pending;
+  const actionHot = actionHover && !actionPending;
   const actions = kind === "chat" ? "Chat actions" : "Workspace actions";
   return <View ref={cardRef} style={[s.card, { backgroundColor: !attentionColor && active ? colors.surface2 : "transparent" }]}>
     {attentionColor && <View pointerEvents="none"
@@ -631,23 +637,23 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
         <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{item.projectDisplayName}</Text>
         {pinned && kind === "chat" && <Icon name="Pin" size={12} color={colors.foregroundMuted} />}
         {provider && <ProviderIcon provider={provider.name} hostId={provider.hostId} size={13} color={colors.foregroundMuted} />}
+        {working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} />
+          : <Text style={[s.small, s.time, { color: colors.foregroundMuted }]}>{age}</Text>}
       </View>
     </Pressable>
     <WorkspaceMenu key={menu.key} menu={menu} kind={kind} title={title} workspace={workspace} item={item}
       chatCount={chatCount} knownLabels={knownLabels} view={view} settle={settle} />
-    {/* A click on the pin opens the row. The row label already says "Pinned", so the pin is hidden from accessibility. */}
-    <Pressable accessible={!pinGuard} focusable={!pinGuard}
-      accessibilityRole={pinGuard ? undefined : "button"}
-      accessibilityLabel={pinGuard ? undefined : (settle.settled ? "Restore " : "Settle ") + title}
-      onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
-      disabled={settle.pending} onPress={pinGuard ? onPress : settle.run}
-      style={[s.action, compact && s.actionCompact, muted && s.settledMuted]}>
-      <View style={[s.line, settle.pending && { opacity: 0.45 }]}>
-        <Icon name={pinGuard ? "Pin" : settle.settled ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
-      </View>
-      <View style={[s.line, s.metaLine]}>
-        {working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} />
-          : <Text style={[s.small, s.time, { color: colors.foregroundMuted }]}>{age}</Text>}
+    {/* On hover the pin changes to a crossed-out pin, so the click reads as unpin. */}
+    <Pressable accessibilityRole="button"
+      accessibilityLabel={(unpinAction ? "Unpin " : settle.settled ? "Restore " : "Settle ") + title}
+      onHoverIn={() => { setHover(true); setActionHover(true); }}
+      onHoverOut={() => { setHover(false); setActionHover(false); }}
+      disabled={actionPending} onPress={unpinAction ? unpinAction.run : settle.run}
+      style={[s.action, compact && s.actionCompact, muted && s.settledMuted,
+        { borderLeftColor: colors.border }, actionHot && { backgroundColor: colors.border }]}>
+      <View style={actionPending && { opacity: 0.45 }}>
+        <Icon name={unpinAction ? (actionHot ? "PinOff" : "Pin") : settle.settled ? "Undo2" : "Check"} size={14}
+          color={actionHot ? colors.foreground : colors.foregroundMuted} />
       </View>
     </Pressable>
   </View>;
@@ -671,14 +677,16 @@ function ThreadCard({ reference, workspace, state, pending, settledFlag, change,
 }
 
 // One row per workspace: the most urgent state of its chats, and its PR.
-function WorkspaceCard({ row, pending, pullRequest, chatCount, knownLabels, settleWorkspace, view }: {
+function WorkspaceCard({ row, pending, pullRequest, chatCount, knownLabels, settleWorkspace, unpinWorkspace, view }: {
   row: WorkspaceRow; pending: boolean; pullRequest: WorkspacePullRequest | null;
   chatCount: number; knownLabels: readonly string[];
-  settleWorkspace: (row: WorkspaceRow, settled: boolean, title: string) => Promise<boolean>; view: Props;
+  settleWorkspace: (row: WorkspaceRow, settled: boolean, title: string) => Promise<boolean>;
+  unpinWorkspace: (workspace: WorkspaceRef, title: string) => Promise<void>; view: Props;
 }) {
   const item = useWorkspace(row.reference);
   const targetTitle = useAgent(row.target, agent => agent.title || "Untitled thread");
   const selectedNow = React.useRef(false);
+  const [unpinning, setUnpinning] = React.useState(false);
   if (!item) return null;
   const compact = view.layout.compact;
   const selected = view.active.workspace?.key === row.reference.key;
@@ -702,6 +710,12 @@ function WorkspaceCard({ row, pending, pullRequest, chatCount, knownLabels, sett
     details={[chatText, targetTitle && "opens " + targetTitle]}
     onPress={() => view.navigation.openAgent(row.target)} view={view} settle={{
       settled: settledFlag, pending, run: toggleSettled,
+    }} unpin={{
+      pending: unpinning,
+      run: () => {
+        setUnpinning(true);
+        void unpinWorkspace(row.reference, title).finally(() => setUnpinning(false));
+      },
     }} />;
 }
 
@@ -981,6 +995,15 @@ function Inbox(view: Props) {
     return results.every(Boolean);
   };
 
+  const unpinWorkspace = async (workspace: WorkspaceRef, title: string) => {
+    setError("");
+    try {
+      await paseo.workspaces.ref(workspace).setPinned(false);
+    } catch (cause) {
+      setError("Could not unpin " + title + ". " + (cause instanceof Error ? cause.message : String(cause)));
+    }
+  };
+
   const shelfCount = (shelf: Shelf) => mode === "workspaces" ? workspaceShelves[shelf].length
     : shelves.find(group => group.key === shelf)?.items.length ?? 0;
   const workingCount = shelfCount("working");
@@ -1083,6 +1106,7 @@ function Inbox(view: Props) {
   const settledCount = shelfCount("settled");
   const rows = (shelf: Shelf) => mode === "workspaces" ? workspaceShelves[shelf].map(row =>
     <WorkspaceCard key={row.reference.key} row={row} view={view} settleWorkspace={settleWorkspace}
+      unpinWorkspace={unpinWorkspace}
       chatCount={chatCountByWorkspace.get(row.reference.key) ?? row.chats.length} knownLabels={knownLabels}
       pullRequest={findPullRequest(row.reference.hostId, row.reference.id)}
       pending={row.chats.some(chat => pending.has(chat.reference.key))} />)
@@ -1233,7 +1257,7 @@ const s = StyleSheet.create({
   card: { flexDirection: "row", marginVertical: 1, borderRadius: 6 },
   attentionTint: { ...StyleSheet.absoluteFillObject, borderRadius: 6 },
   settledMuted: { opacity: 0.7 },
-  rowBody: { flex: 1, minWidth: 0, gap: 2, paddingLeft: 8, paddingRight: 2, paddingVertical: 6 },
+  rowBody: { flex: 1, minWidth: 0, gap: 2, paddingLeft: 8, paddingRight: 8, paddingVertical: 6 },
   rowBodyCompact: { paddingVertical: 10 },
   line: { flexDirection: "row", alignItems: "center", minHeight: 20, gap: 6 },
   metaLine: { minHeight: 18 },
@@ -1245,11 +1269,11 @@ const s = StyleSheet.create({
   segmentOption: { minHeight: 22, paddingHorizontal: 9, borderRadius: 5, justifyContent: "center" },
   segmentOptionCompact: { minHeight: 32, paddingHorizontal: 12 },
   small: { fontSize: 11, lineHeight: 16 },
-  // Repeats the two lines of rowBody, so the settle icon sits on the title line and the time on the project line.
-  // Both are right-aligned. The minimum width fits "59m 59s", so the title and the pull request icon do not move
-  // while a working time counts up. It is also wider than the 44pt target that compact layouts need.
-  action: { alignSelf: "stretch", alignItems: "flex-end", minWidth: 58, gap: 2, paddingLeft: 6, paddingRight: 8, paddingVertical: 6 },
-  actionCompact: { paddingVertical: 10 },
+  // The settle zone fills the full row height at the end of the row. The divider and the hover background mark it
+  // as a separate button. The fixed width keeps the dividers of all rows in line. Compact layouts use the 44pt target.
+  action: { alignSelf: "stretch", alignItems: "center", justifyContent: "center", width: 38,
+    borderLeftWidth: StyleSheet.hairlineWidth, borderTopRightRadius: 6, borderBottomRightRadius: 6 },
+  actionCompact: { width: 44 },
   toggle: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderTopWidth: StyleSheet.hairlineWidth },
   label: { fontSize: 12, fontWeight: "500" },
   sections: { flex: 1, minHeight: 0 },
