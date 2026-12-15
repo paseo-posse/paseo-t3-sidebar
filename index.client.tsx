@@ -838,10 +838,15 @@ function Inbox(view: Props) {
         return right.lastActivityAt.localeCompare(left.lastActivityAt)
           || right.createdAt.localeCompare(left.createdAt);
       }
+      const pinOrder = Number(pinnedKeys.has(right.workspace.key)) - Number(pinnedKeys.has(left.workspace.key));
+      if (pinOrder) return pinOrder;
       const inputOrder = Number(needsInput(right)) - Number(needsInput(left));
       if (inputOrder) return inputOrder;
-      const pinOrder = Number(pinnedKeys.has(right.workspace.key)) - Number(pinnedKeys.has(left.workspace.key));
-      return pinOrder || right.createdAt.localeCompare(left.createdAt);
+      // Order Inbox threads by recent activity. Working threads keep creation order, so streaming output
+      // does not reorder the shelf.
+      const activityOrder = shelfOf(chatState(left)) === "inbox" && shelfOf(chatState(right)) === "inbox"
+        ? right.lastActivityAt.localeCompare(left.lastActivityAt) : 0;
+      return activityOrder || right.createdAt.localeCompare(left.createdAt);
     },
     groupBy: agent => shelfOf(chatState(agent)),
   });
