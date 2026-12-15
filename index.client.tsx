@@ -825,6 +825,19 @@ function Inbox(view: Props) {
     [labeledWorkspaces],
   );
   const isSettled = (key: string, stored: unknown) => pending.get(key) ?? (stored === true);
+  // The host answers a settle or restore before it sends the chat's new metadata. A pending flag stays until
+  // the chat's snapshot shows the same flag, so the row does not show the old flag between the two messages.
+  const storedPending = useAgents({
+    where: agent => pending.get(agent.ref.key) === (agent.metadata?.[settledKey] === true),
+  });
+  React.useEffect(() => {
+    if (storedPending.length === 0) return;
+    setPending(previous => {
+      const next = new Map(previous);
+      for (const agent of storedPending) next.delete(agent.key);
+      return next.size === previous.size ? previous : next;
+    });
+  }, [storedPending]);
   const needsInput = (agent: PluginAgentSnapshot) =>
     isWaitingForInput(agent, hasPendingPermissions(agent.hostId, agent.id));
   // A chat that needs input or has an unread error stays out of the collapsed Settled shelf, so a settled chat
@@ -979,14 +992,15 @@ function Inbox(view: Props) {
     } catch (cause) {
       setError("Could not " + (settled ? "settle " : "restore ") + title + ". " +
         (cause instanceof Error ? cause.message : String(cause)));
-      return false;
-    } finally {
-      locks.current.delete(agent.key);
       setPending(previous => {
         const next = new Map(previous);
         next.delete(agent.key);
         return next;
       });
+      return false;
+    } finally {
+      // After a stored flag, the pending flag stays until the chat's snapshot shows it. See storedPending.
+      locks.current.delete(agent.key);
     }
   };
 
