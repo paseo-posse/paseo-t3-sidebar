@@ -21,6 +21,8 @@ const snoozedKey = "thread-inbox.snoozedUntil";
 // setTimeout overflows above this delay (about 24.8 days).
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const MIN_SECTION_HEIGHT = 56;
+// The largest share of the sections area that a desktop drawer takes before the user resizes it.
+const AUTO_SECTION_SHARE = 0.35;
 type Props = PluginSidebarViewProps;
 type Colors = Props["theme"]["colors"];
 const shelfOrder = ["inbox", "working", "snoozed", "settled"] as const;
@@ -691,7 +693,7 @@ function Inbox(view: Props) {
   const [snoozedOpen, setSnoozedOpen] = React.useState(false);
   const [settledOpen, setSettledOpen] = React.useState(false);
   const [sectionHeights, setSectionHeights] = React.useState<StoredSectionHeights>(loadSectionHeights);
-  const measuredHeightsRef = React.useRef({ inbox: 0, working: 0, settled: 0, settledContent: 0 });
+  const measuredHeightsRef = React.useRef({ sections: 0, inbox: 0, working: 0, settled: 0, settledContent: 0 });
   const dragRef = React.useRef<{ snapshot: DragSnapshot; latest: StoredSectionHeights | null } | null>(null);
   const [error, setError] = React.useState("");
   const [pending, setPending] = React.useState<ReadonlyMap<string, boolean>>(new Map());
@@ -1062,13 +1064,14 @@ function Inbox(view: Props) {
   const snoozedCount = shelfCount("snoozed");
 
   const captureDragSnapshot = (target: ResizableSection): DragSnapshot => {
-    const { inbox, working, settled, settledContent } = measuredHeightsRef.current;
+    const { sections, inbox, working, settled, settledContent } = measuredHeightsRef.current;
     const held = { ...sectionHeights };
     // A stored height can be taller than the drawn one when the sidebar is short.
     if (target === "settled" && workingShown && held.working !== null) held.working = Math.round(working);
     // An automatic Settled section that is short of space would grow as Working shrinks, and the Working handle would
     // not follow the pointer.
-    const settledSqueezed = inbox <= MIN_SECTION_HEIGHT + 1 && settledContent > settled + 1;
+    const settledSqueezed = inbox <= MIN_SECTION_HEIGHT + 1
+      && settled + 1 < Math.min(settledContent, sections * AUTO_SECTION_SHARE);
     if (target === "working" && settledOpen && (held.settled !== null || settledSqueezed)) held.settled = Math.round(settled);
     const startHeight = Math.round(target === "working" ? working : settled);
     return {
@@ -1216,7 +1219,7 @@ function Inbox(view: Props) {
         </View>
       </View>
     </Modal>
-    <View style={s.sections}>
+    <View style={s.sections} onLayout={event => { measuredHeightsRef.current.sections = event.nativeEvent.layout.height; }}>
       <ScrollView
         style={s.inboxScroll}
         contentContainerStyle={s.list}
@@ -1321,7 +1324,7 @@ const s = StyleSheet.create({
   drawer: { flexGrow: 0, flexShrink: 1, maxHeight: "40%" },
   // Desktop drawers. The large flexShrink makes automatic drawers give up their space before a section that the user
   // has resized.
-  drawerAuto: { flexGrow: 0, flexShrink: 1000, minHeight: MIN_SECTION_HEIGHT, maxHeight: "35%" },
+  drawerAuto: { flexGrow: 0, flexShrink: 1000, minHeight: MIN_SECTION_HEIGHT, maxHeight: `${AUTO_SECTION_SHARE * 100}%` },
   drawerSized: { flexGrow: 0, flexShrink: 1, minHeight: MIN_SECTION_HEIGHT },
   message: { padding: 8, fontSize: 12 },
 });
