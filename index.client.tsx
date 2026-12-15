@@ -17,7 +17,8 @@ const settledKey = "thread-inbox.settled";
 const MIN_SECTION_HEIGHT = 56;
 type Props = PluginSidebarViewProps;
 type Colors = Props["theme"]["colors"];
-type Shelf = "inbox" | "working" | "settled";
+const shelfOrder = ["inbox", "working", "settled"] as const;
+type Shelf = typeof shelfOrder[number];
 type ResizableSection = "working" | "settled";
 // Resolves to true when the settle flag was stored.
 type Change = (reference: AgentRef, settled: boolean, title: string) => Promise<boolean>;
@@ -826,24 +827,36 @@ function Inbox(view: Props) {
     // Scope Inbox, Working, and Settled to the selected project.
     return !selectedProject || projectKey === selectedProject.key;
   };
+  // A snapshot is a new object when its chat changes, so each sort and grouping finds each chat's shelf once.
+  const shelfCache = new WeakMap<PluginAgentSnapshot, Shelf>();
+  const shelfOfChat = (agent: PluginAgentSnapshot) => {
+    let shelf = shelfCache.get(agent);
+    if (shelf === undefined) {
+      shelf = shelfOf(chatState(agent));
+      shelfCache.set(agent, shelf);
+    }
+    return shelf;
+  };
   const shelves = useAgents({
     where: onShelves,
     orderBy: (left, right) => {
-      // Compare settled and active threads separately so each shelf can use its own order.
-      const leftSettled = onSettledShelf(left);
-      const rightSettled = onSettledShelf(right);
-      if (leftSettled !== rightSettled) return Number(leftSettled) - Number(rightSettled);
+      // Compare shelves first so each shelf can use its own order.
+      const shelf = shelfOfChat(left);
+      const shelfDifference = shelfOrder.indexOf(shelf) - shelfOrder.indexOf(shelfOfChat(right));
+      if (shelfDifference) return shelfDifference;
+      const activityOrder = right.lastActivityAt.localeCompare(left.lastActivityAt);
+      const creationOrder = right.createdAt.localeCompare(left.createdAt);
       // Order settled threads by recent activity and ignore workspace pins.
-      if (leftSettled) {
-        return right.lastActivityAt.localeCompare(left.lastActivityAt)
-          || right.createdAt.localeCompare(left.createdAt);
-      }
+      if (shelf === "settled") return activityOrder || creationOrder;
+      const pinOrder = Number(pinnedKeys.has(right.workspace.key)) - Number(pinnedKeys.has(left.workspace.key));
+      if (pinOrder) return pinOrder;
       const inputOrder = Number(needsInput(right)) - Number(needsInput(left));
       if (inputOrder) return inputOrder;
-      const pinOrder = Number(pinnedKeys.has(right.workspace.key)) - Number(pinnedKeys.has(left.workspace.key));
-      return pinOrder || right.createdAt.localeCompare(left.createdAt);
+      // Order Inbox threads by recent activity. Working threads keep creation order, so streaming output
+      // does not reorder the shelf.
+      return (shelf === "inbox" ? activityOrder : 0) || creationOrder;
     },
-    groupBy: agent => shelfOf(chatState(agent)),
+    groupBy: shelfOfChat,
   });
   // useAgents returns refs, so the group key carries each chat's state and its settle flag.
   const chatStateGroups = useAgents({
@@ -876,7 +889,6 @@ function Inbox(view: Props) {
       if (!state) continue;
       for (const chat of group.items) chatInfo.set(chat.key, { state, settled: settled === "1" });
     }
-    const shelfOrder = ["inbox", "working", "settled"] as const;
     const shelfChats = (shelf: Shelf) => shelves.find(group => group.key === shelf)?.items ?? [];
     const rows = new Map<string, Omit<WorkspaceRow, "target">>();
     const rowOf = (chat: AgentRef) => rows.get(workspaceByAgent.get(chat.key) ?? "");

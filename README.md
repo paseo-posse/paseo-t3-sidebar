@@ -20,6 +20,8 @@ Use the Chats / Workspaces toggle in the header to switch between one row per ch
 
 Chat and workspace rows use the same two-line layout. The first line shows a status icon, the title, and the pull request icon of the workspace. The second line shows the project. Chat rows also show the provider icon. The settle button is on the right, and the time since the last activity, or the working time, shows below it. A pinned workspace row shows a pin in place of the settle button, so a click there opens the row. Settle it from the menu. Chat rows of a pinned workspace show a small pin beside the project name.
 
+In the Inbox and Working sections, rows of pinned workspaces come first, then rows that need input. Inbox rows then show the most recent activity first. Working rows show the newest chat first, so streaming output does not move them. Settled rows show the most recent activity first and ignore pins.
+
 The status icon shows needs input, done, failed, working, idle, or settled. The pull request icon shows a draft, an open pull request with checks passing (green), running (blue), or failing or changes requested (red), a merged pull request (purple), or a closed pull request (red). A row without a pull request shows no pull request icon.
 
 On desktop, right-click a chat for actions including settling, copying its workspace path, renaming or pinning its workspace, editing workspace labels, and archiving its workspace. Workspace actions affect all chats in that workspace. Left-click opens the chat. Workspace rows have the same menu. Their settle action settles every chat in the workspace.
