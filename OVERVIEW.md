@@ -6,6 +6,8 @@ Use the Chats / Workspaces toggle to show one row per chat or one row per worksp
 
 Use the checkmark on a chat to settle it. Settled chats remain accessible in the Settled section and can be restored. Chat and workspace rows use the same two-line layout: a status icon, the title, and a pull request icon, then the project name. Chat rows also show the provider icon. The time shows below the checkmark. A pinned workspace row shows a pin in place of the checkmark and is settled from its menu. Chat rows of a pinned workspace show a small pin beside the project name.
 
+In the Inbox and Working sections, rows of pinned workspaces come first, then rows that need input. Inbox rows then show the most recent activity first. Working rows show the newest chat first, so streaming output does not move them. Settled rows show the most recent activity first and ignore pins.
+
 Requires Paseo 0.21.2 or later. Select T3-Sidebar under Settings > Sidebar. Navigation and chat search use Paseo's standard sidebar controls.
 
 The plugin reads projects, workspaces, pull request state, and agent status and metadata from connected Paseo hosts. It stores a settlement flag in agent metadata on the owning host. Filter and display choices are held in the client session. The plugin makes no external network requests.
