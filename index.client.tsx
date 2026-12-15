@@ -517,7 +517,8 @@ function SectionResizeHandle({ label, colors, onStart, onMove, onEnd, onReset, o
   </View>;
 }
 
-// The live working duration. The leading status icon shows the spinner.
+// The live working duration. The leading status icon shows the spinner. It shows one unit, like formatAge, so the
+// text stays short. The minimum width fits "59m", so the project line does not shift while the time counts up.
 function WorkingTime({ since }: { since: string | null }) {
   const [mounted] = React.useState(Date.now);
   const [now, setNow] = React.useState(Date.now);
@@ -527,8 +528,9 @@ function WorkingTime({ since }: { since: string | null }) {
   }, []);
   const start = Date.parse(since ?? "");
   const seconds = Math.max(0, Math.floor((now - (Number.isFinite(start) ? start : mounted)) / 1000));
-  const duration = seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
-  return <Text style={[s.small, s.time, { color: "#469fff", fontWeight: "600" }]}>{duration}</Text>;
+  const duration = seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m"
+    : Math.floor(seconds / 3600) + "h";
+  return <Text style={[s.small, s.time, s.workingTime, { color: "#469fff", fontWeight: "600" }]}>{duration}</Text>;
 }
 
 const statusIcons = {
@@ -1265,6 +1267,7 @@ const s = StyleSheet.create({
   iconSlot: { width: 14, height: 14, alignItems: "center", justifyContent: "center" },
   rowTitle: { fontSize: 14, lineHeight: 20 },
   time: { fontVariant: ["tabular-nums"] },
+  workingTime: { minWidth: 24, textAlign: "right" },
   segment: { flexDirection: "row", borderRadius: 7, borderWidth: StyleSheet.hairlineWidth, padding: 2 },
   segmentOption: { minHeight: 22, paddingHorizontal: 9, borderRadius: 5, justifyContent: "center" },
   segmentOptionCompact: { minHeight: 32, paddingHorizontal: 12 },
