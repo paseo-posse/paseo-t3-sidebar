@@ -11,6 +11,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from "react-native";
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import {
@@ -19,13 +20,19 @@ import {
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { Icon, ProjectIcon, copyText } from "@getpaseo/plugin/client/ui";
+import { SnoozePicker, formatWakeTime, initialPick, snoozePresets, useClock } from "./snooze-picker";
 import { attachContextMenu, attachEscapeKey } from "./web";
 
 type Colors = PluginSidebarViewProps["theme"]["colors"];
-type DialogKind = "rename" | "labels" | "archive";
+type DialogKind = "rename" | "labels" | "archive" | "snooze";
+// The Snooze steps. On desktop, presets is a submenu beside the menu, and the picker is the snooze dialog.
+// On a sheet, each step replaces the sheet content.
+type SnoozeStep = "presets" | "picker";
 
 const BACKDROP_COLOR = "rgba(0, 0, 0, 0.55)";
 const DANGER_BUTTON_TEXT = "#ffffff";
+const MENU_WIDTH = 232;
+const SUBMENU_WIDTH = 212;
 
 function withAlpha(color: string, alpha: number, fallback: string): string {
   const value = color.trim();
@@ -81,15 +88,20 @@ function ErrorBanner({ message, colors }: { message: string; colors: Colors }) {
   </View>;
 }
 
-function MenuRow({ icon, label, accessibilityLabel, trail, danger = false, disabled = false, sheet, colors, onPress }: {
+// detail is plain text at the end, such as a preset's wake time. submenu adds a chevron. onHover lets the menu close
+// the Snooze submenu when the pointer moves to another row.
+function MenuRow({ icon, label, accessibilityLabel, trail, detail, submenu = false, danger = false, disabled = false, sheet, colors, onHover, onPress }: {
   icon: string;
   label: string;
   accessibilityLabel?: string;
   trail?: string;
+  detail?: string;
+  submenu?: boolean;
   danger?: boolean;
   disabled?: boolean;
   sheet: boolean;
   colors: Colors;
+  onHover?: () => void;
   onPress: () => void;
 }) {
   const [hovered, setHovered] = React.useState(false);
@@ -104,7 +116,7 @@ function MenuRow({ icon, label, accessibilityLabel, trail, danger = false, disab
     accessibilityLabel={accessibilityLabel ?? label}
     accessibilityState={{ disabled }}
     disabled={disabled}
-    onHoverIn={() => setHovered(true)}
+    onHoverIn={() => { setHovered(true); onHover?.(); }}
     onHoverOut={() => setHovered(false)}
     onPress={onPress}
     style={({ pressed }) => [
@@ -122,6 +134,8 @@ function MenuRow({ icon, label, accessibilityLabel, trail, danger = false, disab
     {!!trail && <View style={[s.countPill, { backgroundColor: colors.surface2, borderColor: colors.border }]}>
       <Text style={[s.countPillText, { color: colors.foregroundMuted }]}>{trail}</Text>
     </View>}
+    {!!detail && <Text style={[sheet ? s.sheetRowDetail : s.menuRowDetail, { color: colors.foregroundMuted }]}>{detail}</Text>}
+    {submenu && <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} />}
   </Pressable>;
 }
 
@@ -312,7 +326,19 @@ export type WorkspaceMenuProps = {
     pending: boolean;
     run: () => void;
   };
+  snooze: MenuSnooze;
   view: PluginSidebarViewProps;
+};
+
+// until is the wake time while the row is snoozed, and the menu then shows Wake now. available is false when Snooze
+// has no chat to set aside, for example a working or settled chat. Workspace rows give the chat counts that
+// Snooze and Wake now change. run(null) wakes the row.
+export type MenuSnooze = {
+  until: number | null;
+  available: boolean;
+  pending: boolean;
+  chats?: { snooze: number; wake: number };
+  run: (until: Date | null) => void;
 };
 
 export function WorkspaceMenu({
@@ -324,14 +350,20 @@ export function WorkspaceMenu({
   chatCount,
   knownLabels,
   settle,
+  snooze,
   view,
 }: WorkspaceMenuProps) {
   const { colors } = view.theme;
   const compact = view.layout.compact;
   const isSheet = compact || Platform.OS !== "web";
   const paseo = usePaseo();
+  const windowSize = useWindowDimensions();
 
   const [activeDialog, setActiveDialog] = React.useState<DialogKind | null>(null);
+  const [snoozeStep, setSnoozeStep] = React.useState<SnoozeStep | null>(null);
+  const [pick, setPick] = React.useState(() => new Date());
+  // The Snooze row's offset in the menu, so the submenu opens beside it.
+  const [snoozeRowTop, setSnoozeRowTop] = React.useState(0);
   const [error, setError] = React.useState("");
   const [pendingAction, setPendingAction] = React.useState<string | null>(null);
   const busy = pendingAction !== null;
@@ -348,12 +380,14 @@ export function WorkspaceMenu({
 
   const isOpen = menu.open || activeDialog !== null;
   const closeMenu = menu.close;
+  const now = useClock(isOpen);
 
   const dismissAll = React.useCallback(() => {
     requestIdRef.current += 1;
     setPendingAction(null);
     setError("");
     setActiveDialog(null);
+    setSnoozeStep(null);
     setInputFocused(false);
     closeMenu();
   }, [closeMenu]);
@@ -369,8 +403,22 @@ export function WorkspaceMenu({
     setInputFocused(false);
     if (next === "rename") setRenameValue(item.title ?? item.name);
     if (next === "labels") setLabelInput("");
+    setSnoozeStep(null);
     closeMenu();
     setActiveDialog(next);
+  };
+
+  const openSnoozePicker = () => {
+    setPick(initialPick(snooze.until, Date.now()));
+    if (isSheet) setSnoozeStep("picker");
+    else openDialog("snooze");
+  };
+
+  // A preset or the picker sets the wake time. The check repeats here, because time passes while the picker is open.
+  const runSnooze = (until: Date) => {
+    if (until.getTime() <= Date.now()) return;
+    dismissAll();
+    snooze.run(until);
   };
 
   const runAction = async (
@@ -425,6 +473,12 @@ export function WorkspaceMenu({
     );
   };
 
+  // The other rows close the desktop Snooze submenu when the pointer moves to them.
+  const closeSubmenu = () => { if (!isSheet) setSnoozeStep(null); };
+  const snoozeChatCount = snooze.chats && formatChatCount(snooze.chats.snooze);
+  const wakeChatCount = snooze.chats && formatChatCount(snooze.chats.wake);
+  const divider = <View style={[isSheet ? s.sheetDivider : s.menuDivider, { backgroundColor: colors.border }]} />;
+
   const menuActions = <>
     <MenuRow
       icon={settleIcon}
@@ -434,12 +488,41 @@ export function WorkspaceMenu({
       disabled={settle.pending}
       sheet={isSheet}
       colors={colors}
+      onHover={closeSubmenu}
       onPress={() => {
         dismissAll();
         settle.run();
       }}
     />
-    <View style={[isSheet ? s.sheetDivider : s.menuDivider, { backgroundColor: colors.border }]} />
+    {snooze.until !== null && <MenuRow
+      icon="Undo2"
+      label="Wake now"
+      accessibilityLabel={wakeChatCount ? `Wake now, ${wakeChatCount}` : "Wake now"}
+      trail={wakeChatCount}
+      disabled={snooze.pending}
+      sheet={isSheet}
+      colors={colors}
+      onHover={closeSubmenu}
+      onPress={() => {
+        dismissAll();
+        snooze.run(null);
+      }}
+    />}
+    {snooze.available && <View onLayout={event => setSnoozeRowTop(event.nativeEvent.layout.y)}>
+      <MenuRow
+        icon="AlarmClock"
+        label="Snooze…"
+        accessibilityLabel={snoozeChatCount ? `Snooze, ${snoozeChatCount}` : "Snooze"}
+        trail={snoozeChatCount}
+        submenu={!isSheet}
+        disabled={snooze.pending}
+        sheet={isSheet}
+        colors={colors}
+        onHover={() => { if (!isSheet) setSnoozeStep("presets"); }}
+        onPress={() => setSnoozeStep("presets")}
+      />
+    </View>}
+    {divider}
     <Text numberOfLines={1} style={[isSheet ? s.sheetSectionLabel : s.menuSectionLabel, { color: colors.foregroundMuted }]}>
       {scopeLabel}
     </Text>
@@ -449,6 +532,7 @@ export function WorkspaceMenu({
       disabled={busy}
       sheet={isSheet}
       colors={colors}
+      onHover={closeSubmenu}
       onPress={() => void runAction("pin", () => paseo.workspaces.ref(workspace).setPinned(!item.pinnedAt), { closeOnSuccess: true })}
     />
     <MenuRow
@@ -457,6 +541,7 @@ export function WorkspaceMenu({
       disabled={busy}
       sheet={isSheet}
       colors={colors}
+      onHover={closeSubmenu}
       onPress={() => openDialog("rename")}
     />
     <MenuRow
@@ -466,6 +551,7 @@ export function WorkspaceMenu({
       disabled={busy}
       sheet={isSheet}
       colors={colors}
+      onHover={closeSubmenu}
       onPress={() => openDialog("labels")}
     />
     <MenuRow
@@ -474,6 +560,7 @@ export function WorkspaceMenu({
       disabled={busy}
       sheet={isSheet}
       colors={colors}
+      onHover={closeSubmenu}
       onPress={() => void runAction("copy", () => copyText(item.directory), { closeOnSuccess: true })}
     />
     <View style={[isSheet ? s.sheetDivider : s.menuDivider, { backgroundColor: colors.border }]} />
@@ -484,6 +571,7 @@ export function WorkspaceMenu({
       disabled={busy}
       sheet={isSheet}
       colors={colors}
+      onHover={closeSubmenu}
       onPress={() => openDialog("archive")}
     />
     {!!error && <View style={isSheet ? s.sheetErrorWrap : s.menuErrorWrap}>
@@ -491,7 +579,54 @@ export function WorkspaceMenu({
     </View>}
   </>;
 
+  const snoozeActions = <>
+    {snoozePresets(now).map(preset => <MenuRow
+      key={preset.label}
+      icon={preset.icon}
+      label={preset.label}
+      accessibilityLabel={`Snooze ${preset.label}, until ${formatWakeTime(preset.until.getTime(), now)}`}
+      detail={formatWakeTime(preset.until.getTime(), now)}
+      sheet={isSheet}
+      colors={colors}
+      onPress={() => runSnooze(preset.until)}
+    />)}
+    {divider}
+    <MenuRow icon="CalendarClock" label="Pick date and time…" sheet={isSheet} colors={colors} onPress={openSnoozePicker} />
+  </>;
+
+  const snoozeSubtitle = `${workspaceDisplayName} · ${item.projectDisplayName}`;
+  const pickPast = pick.getTime() <= now;
+  const snoozePicker = <SnoozePicker value={pick} onChange={setPick} now={now} sheet={isSheet} colors={colors} />;
+  const snoozeButton = <DialogButton
+    label="Snooze"
+    accessibilityLabel={`Snooze ${title}`}
+    variant="primary"
+    compact={compact}
+    disabled={pickPast}
+    colors={colors}
+    onPress={() => runSnooze(pick)}
+  />;
+
   const renderDialog = () => {
+    if (activeDialog === "snooze") {
+      return <DialogShell
+        icon="AlarmClock"
+        title="Snooze until"
+        subtitle={<Text numberOfLines={1} style={[s.dialogSubtitleText, { color: colors.foregroundMuted }]}>
+          {snoozeSubtitle}
+        </Text>}
+        compact={compact}
+        colors={colors}
+        onClose={dismissAll}
+        footer={<View style={s.footerRow}>
+          <DialogButton label="Cancel" variant="secondary" compact={compact} colors={colors} onPress={dismissAll} />
+          {snoozeButton}
+        </View>}
+      >
+        {snoozePicker}
+      </DialogShell>;
+    }
+
     if (activeDialog === "rename") {
       const canSave = !busy && renameValue.trim().length > 0;
       return <DialogShell
@@ -719,15 +854,26 @@ export function WorkspaceMenu({
           >
             <View style={[s.sheetGrabber, { backgroundColor: colors.border }]} />
             <View style={[s.sheetHeader, { borderBottomColor: colors.border }]}>
-              <Text numberOfLines={1} style={[s.sheetHeaderTitle, { color: colors.foreground }]}>{title}</Text>
+              <Text numberOfLines={1} style={[s.sheetHeaderTitle, { color: colors.foreground }]}>
+                {snoozeStep === "picker" ? "Snooze until" : snoozeStep === "presets" ? `Snooze ${title}` : title}
+              </Text>
               <Text numberOfLines={1} style={[s.sheetHeaderSub, { color: colors.foregroundMuted }]}>
-                {kind === "chat"
+                {snoozeStep === "picker"
+                  ? snoozeSubtitle
+                  : kind === "chat"
                   ? `${item.projectDisplayName} · ${workspaceDisplayName}`
                   : `${item.projectDisplayName} · ${chatCountText}`}
               </Text>
             </View>
             <ScrollView style={s.sheetScroll} bounces={false}>
-              {menuActions}
+              {snoozeStep === "picker" ? <View style={s.sheetPicker}>
+                {snoozePicker}
+                <View style={s.footerRow}>
+                  <DialogButton label="Back" variant="secondary" compact={compact} colors={colors}
+                    onPress={() => setSnoozeStep("presets")} />
+                  {snoozeButton}
+                </View>
+              </View> : snoozeStep === "presets" ? snoozeActions : menuActions}
             </ScrollView>
           </View>
           <Pressable
@@ -756,6 +902,25 @@ export function WorkspaceMenu({
       >
         {menuActions}
       </View>}
+      {!isSheet && activeDialog === null && snoozeStep === "presets" && <View
+        accessibilityViewIsModal
+        style={[
+          s.menuPopover,
+          s.submenu,
+          {
+            // The submenu opens to the right of the menu, or to the left when the window has no space there.
+            left: menu.position.left + MENU_WIDTH + SUBMENU_WIDTH <= windowSize.width - 8
+              ? menu.position.left + MENU_WIDTH - 4
+              : Math.max(8, menu.position.left - SUBMENU_WIDTH + 4),
+            // Line up the first preset with the Snooze row. 4 is the menu padding. 220 fits the submenu.
+            top: Math.max(8, Math.min(menu.position.top + snoozeRowTop - 4, windowSize.height - 220)),
+            backgroundColor: colors.surface1,
+            borderColor: colors.border,
+          },
+        ]}
+      >
+        {snoozeActions}
+      </View>}
     </View>
   </Modal>;
 }
@@ -769,7 +934,7 @@ const s = StyleSheet.create({
   menuBackdrop: { flex: 1 },
   menuPopover: {
     position: "absolute",
-    width: 232,
+    width: MENU_WIDTH,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 10,
     padding: 4,
@@ -790,6 +955,8 @@ const s = StyleSheet.create({
   },
   menuIconSlot: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
   menuRowLabel: { flex: 1, minWidth: 0, fontSize: 13, lineHeight: 18 },
+  menuRowDetail: { fontSize: 12, lineHeight: 18, fontVariant: ["tabular-nums"] },
+  submenu: { width: SUBMENU_WIDTH },
   menuDivider: { height: StyleSheet.hairlineWidth, marginVertical: 4, marginHorizontal: 4 },
   menuSectionLabel: {
     fontSize: 10,
@@ -856,6 +1023,8 @@ const s = StyleSheet.create({
     paddingVertical: 10,
   },
   sheetRowLabel: { flex: 1, minWidth: 0, fontSize: 14.5, lineHeight: 20 },
+  sheetRowDetail: { fontSize: 13, lineHeight: 20, fontVariant: ["tabular-nums"] },
+  sheetPicker: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 8, gap: 12 },
   sheetDivider: { height: StyleSheet.hairlineWidth, marginVertical: 2 },
   sheetSectionLabel: {
     fontSize: 10,

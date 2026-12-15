@@ -54,6 +54,67 @@ export function attachEscapeKey(active: boolean, onEscape: () => void) {
   return () => window.removeEventListener("keydown", onKeyDown, true);
 }
 
+// Makes a node focusable on web and passes its key presses to onKey. onKey returns true when it used the key.
+// The snooze time columns use it for the arrow keys and typed digits.
+export function attachKeyInput(
+  node: unknown,
+  label: string,
+  onKey: (key: string) => boolean,
+  onFocusChange: (focused: boolean) => void,
+) {
+  if (Platform.OS !== "web" || !node || typeof (node as HTMLElement).addEventListener !== "function") return;
+  const element = node as HTMLElement;
+  element.tabIndex = 0;
+  // The column shows focus with its accent border.
+  element.style.outline = "none";
+  element.setAttribute("role", "group");
+  element.setAttribute("aria-label", label);
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || !onKey(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const onFocus = () => onFocusChange(true);
+  const onBlur = () => onFocusChange(false);
+  element.addEventListener("keydown", onKeyDown);
+  element.addEventListener("focus", onFocus);
+  element.addEventListener("blur", onBlur);
+  return () => {
+    element.removeEventListener("keydown", onKeyDown);
+    element.removeEventListener("focus", onFocus);
+    element.removeEventListener("blur", onBlur);
+  };
+}
+
+// Lets the browser snap a snooze time column to the middle of a row, so a wheel scroll moves smoothly and stops on
+// a row. onScrollEnd runs when the scroll and its snap end. supported is false when the browser has no scrollend
+// event, and the caller then waits for a pause in the scroll events.
+export function attachScrollSnap(node: unknown, onScrollEnd: (offset: number) => void): { supported: boolean; detach: () => void } {
+  const none = { supported: false, detach: () => {} };
+  if (Platform.OS !== "web" || typeof document === "undefined" || !node || typeof (node as HTMLElement).addEventListener !== "function") {
+    return none;
+  }
+  const element = node as HTMLElement;
+  // The rows are the children of the content container, the only child of the scroll node.
+  const style = document.createElement("style");
+  style.textContent = "[data-thread-inbox-snap] > * > * { scroll-snap-align: center; }";
+  document.head.append(style);
+  element.setAttribute("data-thread-inbox-snap", "");
+  element.style.scrollSnapType = "y mandatory";
+  const supported = "onscrollend" in window;
+  const onEnd = () => onScrollEnd(element.scrollTop);
+  if (supported) element.addEventListener("scrollend", onEnd);
+  return {
+    supported,
+    detach: () => {
+      element.removeEventListener("scrollend", onEnd);
+      element.removeAttribute("data-thread-inbox-snap");
+      element.style.scrollSnapType = "";
+      style.remove();
+    },
+  };
+}
+
 const SECTION_HEIGHTS_KEY = "thread-inbox.section-heights.v1";
 
 export interface StoredSectionHeights {
