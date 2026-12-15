@@ -47,8 +47,9 @@ export type SnoozePreset = { label: string; icon: string; until: Date };
 // Tomorrow and Next week wake at 9 AM, the usual start of a work day.
 export function snoozePresets(now: number): SnoozePreset[] {
   const today = startOfDay(new Date(now));
-  // Days to the next Monday. On a Monday, this is the Monday after.
-  const toMonday = (8 - today.getDay()) % 7 || 7;
+  // Days to the next Monday. On a Monday, this is the Monday after. On a Sunday, the next Monday is Tomorrow, so
+  // Next week is the Monday after that.
+  const toMonday = ((8 - today.getDay()) % 7 || 7) + (today.getDay() === 0 ? 7 : 0);
   return [
     { label: "1 hour", icon: "Clock", until: new Date(now + HOUR_MS) },
     { label: "3 hours", icon: "Clock3", until: new Date(now + 3 * HOUR_MS) },

@@ -1,7 +1,7 @@
 {
   "id": "thread-inbox",
   "name": "T3-Sidebar",
-  "description": "Organize Paseo chats in an inbox with project filtering, working, and settled sections.",
+  "description": "Organize Paseo chats in an inbox with project filtering, working, snoozed, and settled sections.",
   "requirements": {
     "paseo": ">=0.21.2"
   },

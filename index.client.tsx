@@ -58,8 +58,15 @@ function wakeTimeOf(text: string | null | undefined): number | null {
   return Number.isFinite(time) ? time : null;
 }
 
+// The menu does not offer Snooze for a chat that starts or does work.
 function isRunning(agent: Pick<PluginAgentSnapshot, "status">) {
   return agent.status === "running" || agent.status === "initializing";
+}
+
+// Only work ends a snooze. The host also reports "initializing" while it loads a chat, for example when the user
+// opens a snoozed chat after a host restart, and that must not clear the wake time.
+function isWorking(agent: Pick<PluginAgentSnapshot, "status">) {
+  return agent.status === "running";
 }
 
 function formatAge(time: string | null) {
@@ -924,7 +931,7 @@ function Inbox(view: Props) {
   // For the same reason, an alert shows a snoozed chat in the Inbox, and the stored wake time stays. Work also ends
   // the snooze: the chat shows in Working at once, and the effect below clears its wake time.
   const onSnoozedShelf = (agent: PluginAgentSnapshot) =>
-    (wakeTime(agent) ?? 0) > now && !isRunning(agent) && !hasAlert(agent);
+    (wakeTime(agent) ?? 0) > now && !isWorking(agent) && !hasAlert(agent);
   const chatState = (agent: PluginAgentSnapshot): ChatState => onSettledShelf(agent) ? "settled"
     : onSnoozedShelf(agent) ? "snoozed" : activeChatState(agent, hasPendingPermissions(agent.hostId, agent.id));
   // The later of the last activity and a passed wake time, so a chat that wakes goes to the top of the Inbox.
@@ -1171,7 +1178,7 @@ function Inbox(view: Props) {
   // the same, so clients that race do no harm. The group key is the stored wake time, so a failed clear is not
   // tried again in a loop. It is tried again when the wake time changes or the client reloads.
   const runningSnoozed = useAgents({
-    where: agent => isRunning(agent) && !pendingSnooze.has(agent.ref.key) && (wakeTimeOf(storedSnooze(agent)) ?? 0) > now,
+    where: agent => isWorking(agent) && !pendingSnooze.has(agent.ref.key) && (wakeTimeOf(storedSnooze(agent)) ?? 0) > now,
     groupBy: agent => storedSnooze(agent) ?? "",
   });
   const clearedSnoozes = React.useRef(new Set<string>());
@@ -1388,8 +1395,10 @@ function Inbox(view: Props) {
     </Modal>
     <View style={s.sections} onLayout={event => setSectionsHeight(event.nativeEvent.layout.height)}>
       <ScrollView
-        // On short compact screens the drawers shrink before the Inbox list drops below one row.
-        style={[s.inboxScroll, view.layout.compact && { minHeight: MIN_SECTION_HEIGHT }]}
+        // On short compact screens the drawers shrink before the Inbox list drops below one row. On desktop, the
+        // section heights leave the Inbox one row, but they do not count the Snoozed drawer, so the Inbox keeps
+        // the row while that drawer is open.
+        style={[s.inboxScroll, (view.layout.compact || (snoozedCount > 0 && snoozedOpen)) && { minHeight: MIN_SECTION_HEIGHT }]}
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
         onLayout={event => { measuredHeightsRef.current.inbox = event.nativeEvent.layout.height; }}
