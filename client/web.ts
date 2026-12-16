@@ -82,10 +82,17 @@ export function isDesktopApp(): boolean {
   return Platform.OS === "web" && typeof navigator !== "undefined" && navigator.userAgent.includes("Electron/");
 }
 
+const usesCmdKey = () => navigator.userAgent.includes("Mac");
+
+// True when Ctrl with a number belongs to the focused terminal. On a Mac, Cmd with a number is free in a terminal.
+export function terminalTakesCtrlKeys(): boolean {
+  return !usesCmdKey() && !!document.activeElement?.closest("[data-testid='terminal-surface'], .xterm");
+}
+
 // Reports when Cmd (Ctrl on Windows and Linux) is held by itself. Like Paseo's own sidebar, it waits a moment, so a
 // quick shortcut does not flash the row numbers, and it ends when Shift joins or the window loses focus.
 export function attachModifierHold(onChange: (held: boolean) => void) {
-  const modifier = navigator.userAgent.includes("Mac") ? "Meta" : "Control";
+  const modifier = usesCmdKey() ? "Meta" : "Control";
   let timer: ReturnType<typeof setTimeout> | undefined;
   const release = () => {
     clearTimeout(timer);
