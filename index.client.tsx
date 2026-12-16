@@ -14,6 +14,7 @@ import {
 import {
   SelectionBar, keepVisibleRows, selectRange, selectRows, toggleRow, type Selection,
 } from "./client/selection";
+import { addRowShortcuts, useRowShortcuts } from "./client/shortcuts";
 import { formatWakeTime } from "./client/snooze-picker";
 import {
   RowMenu, archiveWorkspace, useCardMenu, useMenuState, type MenuPin, type MenuSettle, type MenuSnooze, type MenuState,
@@ -503,6 +504,12 @@ function PullRequestIcon({ state, colors }: { state: PullRequestState; colors: C
   return <Icon name={name} size={14} color={color} />;
 }
 
+function ShortcutBadge({ number, colors }: { number: number; colors: Colors }) {
+  return <View style={[s.shortcutBadge, { backgroundColor: colors.surface2, borderColor: colors.border }]}>
+    <Text style={[s.small, s.time, { color: colors.foreground }]}>{number}</Text>
+  </View>;
+}
+
 type FindPullRequest = ReturnType<typeof useWorkspacePullRequests>;
 
 // The selection state of one row. While rows are selected, a press changes the selection and does not open the row.
@@ -512,12 +519,12 @@ type RowSelect = { active: boolean; checked: boolean; press: (range: boolean) =>
 type BulkTask = { row: string; run: () => Promise<unknown> };
 
 // pendingSnooze is undefined when no snooze write is pending, and null when a pending write wakes the chat.
-function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin, now, hasPendingPermissions, findPullRequest, chatCountByWorkspace, knownLabels, change, snooze, pinChat, select, view }: {
+function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin, now, hasPendingPermissions, findPullRequest, chatCountByWorkspace, knownLabels, change, snooze, pinChat, select, shortcut, view }: {
   reference: AgentRef; shelf: Shelf; pendingSettled: boolean | undefined; pendingSnooze: string | null | undefined;
   pendingPin: boolean | undefined; now: number;
   hasPendingPermissions: boolean; findPullRequest: FindPullRequest;
   chatCountByWorkspace: ReadonlyMap<string, number>; knownLabels: readonly string[];
-  change: Change; snooze: Snooze; pinChat: PinChat; select: RowSelect; view: Props;
+  change: Change; snooze: Snooze; pinChat: PinChat; select: RowSelect; shortcut: number | null; view: Props;
 }) {
   const agent = useAgent(reference);
   if (!agent) return null;
@@ -529,7 +536,7 @@ function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin
   const title = agent.title || "Untitled thread";
   return <ThreadCard reference={reference} workspace={agent.workspace}
     state={shelf === "settled" || shelf === "snoozed" ? shelf : activeChatState(agent, hasPendingPermissions)}
-    pending={pendingSettled !== undefined} settledFlag={settledFlag} change={change} select={select} view={view} snooze={{
+    pending={pendingSettled !== undefined} settledFlag={settledFlag} change={change} select={select} shortcut={shortcut} view={view} snooze={{
       until: wakeTime !== null && wakeTime > now ? wakeTime : null,
       // Work ends a snooze at once, so Snooze is not offered for a running chat.
       available: !settledFlag && !isRunning(agent),
@@ -547,12 +554,13 @@ function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin
 //   [project] project name   [provider] [time] |
 // Only chat rows have a provider. details adds row-specific facts to the accessibility label. On a snoozed row, the
 // time is the wake time and the end button wakes the row. While rows are selected, a check box replaces the end button.
+// shortcut is the row number to show in the end button while Cmd is held, or null.
 function SidebarRow({ kind, workspace, item, state, title, selected, age, provider, pullRequest, chatCount, knownLabels, details = [],
-  onPress, settle, snooze, pin, select, view }: {
+  onPress, settle, snooze, pin, select, shortcut, view }: {
   kind: "chat" | "workspace"; workspace: WorkspaceRef; item: PluginWorkspaceSnapshot; state: ChatState;
   title: string; selected: boolean; age: string; provider?: { name: string; hostId: string };
   pullRequest: WorkspacePullRequest | null; chatCount: number; knownLabels: readonly string[]; details?: (string | null)[];
-  onPress: () => void; settle: MenuSettle; snooze: MenuSnooze; pin: MenuPin; select: RowSelect; view: Props;
+  onPress: () => void; settle: MenuSettle; snooze: MenuSnooze; pin: MenuPin; select: RowSelect; shortcut: number | null; view: Props;
 }) {
   const [hover, setHover] = React.useState(false);
   const [actionHover, setActionHover] = React.useState(false);
@@ -576,7 +584,7 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
   // The pin stays while its change is pending, so the second click of a double-click cannot settle the row.
   const unpinAction = (pin.pinned || pin.pending) && !settle.settled && !snoozed ? pin : undefined;
   const actionPending = unpinAction ? unpinAction.pending : snoozed ? snooze.pending : settle.pending;
-  const actionHot = actionHover && !actionPending;
+  const actionHot = actionHover && !actionPending && shortcut === null;
   const actions = kind === "chat" ? "Chat actions" : "Workspace actions";
   return <View ref={cardRef} style={[s.card, { backgroundColor: !attentionColor && active ? colors.surface2 : "transparent" }]}>
     {attentionColor && <View pointerEvents="none"
@@ -619,26 +627,27 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
       onPress={event => select.press(isShiftPress(event))}
       style={[s.action, compact && s.actionCompact, { borderLeftColor: colors.border }]}>
-      <Icon name={select.checked ? "SquareCheck" : "Square"} size={16}
-        color={select.checked ? colors.foreground : colors.foregroundMuted} />
+      {shortcut !== null ? <ShortcutBadge number={shortcut} colors={colors} />
+        : <Icon name={select.checked ? "SquareCheck" : "Square"} size={16}
+          color={select.checked ? colors.foreground : colors.foregroundMuted} />}
     </Pressable> : <Pressable accessibilityRole="button"
       accessibilityLabel={(unpinAction ? "Unpin " : snoozed ? "Wake " : settle.settled ? "Restore " : "Settle ") + title}
       onHoverIn={() => { setHover(true); setActionHover(true); }}
       onHoverOut={() => { setHover(false); setActionHover(false); }}
-      disabled={actionPending} onPress={unpinAction ? unpinAction.run : snoozed ? () => snooze.run(null) : settle.run}
+      disabled={actionPending || shortcut !== null} onPress={unpinAction ? unpinAction.run : snoozed ? () => snooze.run(null) : settle.run}
       style={[s.action, compact && s.actionCompact, muted && s.settledMuted,
         { borderLeftColor: colors.border }, actionHot && { backgroundColor: colors.border }]}>
-      <View style={actionPending && { opacity: 0.45 }}>
+      {shortcut !== null ? <ShortcutBadge number={shortcut} colors={colors} /> : <View style={actionPending && { opacity: 0.45 }}>
         <Icon name={unpinAction ? (actionHot ? "PinOff" : "Pin") : snoozed || settle.settled ? "Undo2" : "Check"} size={14}
           color={actionHot ? colors.foreground : colors.foregroundMuted} />
-      </View>
+      </View>}
     </Pressable>}
   </View>;
 }
 
-function ThreadCard({ reference, workspace, state, pending, settledFlag, change, snooze, pin, select, view, title, provider, activity, chatCount, knownLabels, pullRequest }: {
+function ThreadCard({ reference, workspace, state, pending, settledFlag, change, snooze, pin, select, shortcut, view, title, provider, activity, chatCount, knownLabels, pullRequest }: {
   reference: AgentRef; workspace: WorkspaceRef; state: ChatState; pending: boolean; settledFlag: boolean;
-  change: Change; snooze: MenuSnooze; pin: MenuPin; select: RowSelect; view: Props; title: string; provider: string; activity: string; chatCount: number;
+  change: Change; snooze: MenuSnooze; pin: MenuPin; select: RowSelect; shortcut: number | null; view: Props; title: string; provider: string; activity: string; chatCount: number;
   knownLabels: readonly string[]; pullRequest: WorkspacePullRequest | null;
 }) {
   const item = useWorkspace(workspace);
@@ -648,19 +657,19 @@ function ThreadCard({ reference, workspace, state, pending, settledFlag, change,
     age={state === "snoozed" && snooze.until !== null ? formatWakeTime(snooze.until) : formatAge(activity)}
     provider={{ name: provider, hostId: reference.hostId }} pullRequest={pullRequest}
     chatCount={chatCount} knownLabels={knownLabels}
-    onPress={() => view.navigation.openAgent(reference)} view={view} snooze={snooze} pin={pin} select={select} settle={{
+    onPress={() => view.navigation.openAgent(reference)} view={view} snooze={snooze} pin={pin} select={select} shortcut={shortcut} settle={{
       settled: settledFlag, pending,
       run: () => change(reference, !settledFlag, title),
     }} />;
 }
 
 // One row per workspace: the most urgent state of its chats, and its PR.
-function WorkspaceCard({ row, pending, snoozePending, now, pullRequest, chatCount, knownLabels, settleWorkspace, snoozeWorkspace, pinWorkspace, select, view }: {
+function WorkspaceCard({ row, pending, snoozePending, now, pullRequest, chatCount, knownLabels, settleWorkspace, snoozeWorkspace, pinWorkspace, select, shortcut, view }: {
   row: WorkspaceRow; pending: boolean; snoozePending: boolean; now: number; pullRequest: WorkspacePullRequest | null;
   chatCount: number; knownLabels: readonly string[];
   settleWorkspace: (row: WorkspaceRow, settled: boolean, title: string) => Promise<boolean>;
   snoozeWorkspace: (row: WorkspaceRow, until: Date | null, title: string) => Promise<boolean>;
-  pinWorkspace: (workspace: WorkspaceRef, pinned: boolean, title: string) => Promise<void>; select: RowSelect; view: Props;
+  pinWorkspace: (workspace: WorkspaceRef, pinned: boolean, title: string) => Promise<void>; select: RowSelect; shortcut: number | null; view: Props;
 }) {
   const item = useWorkspace(row.reference);
   const targetTitle = useAgent(row.target, agent => agent.title || "Untitled thread");
@@ -694,7 +703,7 @@ function WorkspaceCard({ row, pending, snoozePending, now, pullRequest, chatCoun
       : formatAge(item.statusEnteredAt ?? item.lastPromptAt ?? item.createdAt)}
     pullRequest={pullRequest} chatCount={chatCount} knownLabels={knownLabels}
     details={[chatText, targetTitle && "opens " + targetTitle]}
-    onPress={() => view.navigation.openAgent(row.target)} select={select} view={view} settle={{
+    onPress={() => view.navigation.openAgent(row.target)} select={select} shortcut={shortcut} view={view} settle={{
       settled: settledFlag, pending, chats: chatCount, run: toggleSettled,
     }} snooze={{
       until: wakeTime,
@@ -1115,9 +1124,19 @@ function Inbox(view: Props) {
   const workingCount = shelfCount("working");
   const workingShown = workingCount > 0 && workingOpen;
   const shelfOpen: Record<Shelf, boolean> = { inbox: true, working: workingOpen, snoozed: snoozedOpen, settled: settledOpen };
-  const visibleKeys = shelfOrder.filter(shelf => shelfOpen[shelf]).flatMap(shelf => mode === "workspaces"
-    ? workspaceShelves[shelf].map(row => row.reference.key)
-    : shelves.find(group => group.key === shelf)?.items.map(chat => chat.key) ?? []);
+  // target is the chat that the row opens.
+  const visibleRows = shelfOrder.filter(shelf => shelfOpen[shelf]).flatMap(shelf => mode === "workspaces"
+    ? workspaceShelves[shelf].map(row => ({ key: row.reference.key, target: row.target }))
+    : shelves.find(group => group.key === shelf)?.items.map(chat => ({ key: chat.key, target: chat })) ?? []);
+  const visibleKeys = visibleRows.map(row => row.key);
+  const showShortcuts = useRowShortcuts(index => {
+    const row = visibleRows[index];
+    if (row) view.navigation.openAgent(row.target);
+  });
+  const shortcutOf = (key: string) => {
+    const index = showShortcuts ? visibleKeys.indexOf(key) : -1;
+    return index >= 0 && index < 9 ? index + 1 : null;
+  };
   React.useEffect(() => {
     setSelection(previous => previous && keepVisibleRows(previous, visibleKeys));
   }, [visibleKeys.join("\u0000")]);
@@ -1296,14 +1315,14 @@ function Inbox(view: Props) {
       chatCount={chatCountByWorkspace.get(row.reference.key) ?? row.chats.length} knownLabels={knownLabels}
       pullRequest={findPullRequest(row.reference.hostId, row.reference.id)}
       pending={row.chats.some(chat => pending.has(chat.reference.key))}
-      snoozeWorkspace={snoozeWorkspace} now={now} select={selectOf(row.reference.key)}
+      snoozeWorkspace={snoozeWorkspace} now={now} select={selectOf(row.reference.key)} shortcut={shortcutOf(row.reference.key)}
       snoozePending={row.chats.some(chat => pendingSnooze.has(chat.reference.key))} />)
     : shelves.find(group => group.key === shelf)?.items.map(reference =>
     <ThreadRow key={reference.key} reference={reference} shelf={shelf} pendingSettled={pending.get(reference.key)}
       pendingSnooze={pendingSnooze.get(reference.key)} pendingPin={pendingPin.get(reference.key)} now={now} snooze={snooze}
       hasPendingPermissions={hasPendingPermissions(reference.hostId, reference.id)} findPullRequest={findPullRequest}
       chatCountByWorkspace={chatCountByWorkspace} knownLabels={knownLabels}
-      change={change} pinChat={pinChat} select={selectOf(reference.key)} view={view} />);
+      change={change} pinChat={pinChat} select={selectOf(reference.key)} shortcut={shortcutOf(reference.key)} view={view} />);
 
   return <View testID="thread-inbox-layout"
     style={[s.panel, view.layout.compact && s.panelCompact]}>
@@ -1489,6 +1508,7 @@ const s = StyleSheet.create({
   action: { alignSelf: "stretch", alignItems: "center", justifyContent: "center", width: 38,
     borderLeftWidth: StyleSheet.hairlineWidth, borderTopRightRadius: 6, borderBottomRightRadius: 6 },
   actionCompact: { width: 44 },
+  shortcutBadge: { minWidth: 20, alignItems: "center", paddingHorizontal: 4, borderRadius: 5, borderWidth: StyleSheet.hairlineWidth },
   toggle: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderTopWidth: StyleSheet.hairlineWidth },
   label: { fontSize: 12, fontWeight: "500" },
   sections: { flex: 1, minHeight: 0 },
@@ -1506,5 +1526,11 @@ const s = StyleSheet.create({
 });
 
 export default function contribute(client: PluginClientContext) {
-  return client.addSidebarView({ id: "inbox", title: "T3-Sidebar", Component: Inbox });
+  // The view uses the row actions, so add them first.
+  const removeRowShortcuts = addRowShortcuts(client);
+  const removeView = client.addSidebarView({ id: "inbox", title: "T3-Sidebar", Component: Inbox });
+  return () => {
+    void removeView();
+    removeRowShortcuts();
+  };
 }

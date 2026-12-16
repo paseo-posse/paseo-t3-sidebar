@@ -78,6 +78,39 @@ export function isShiftPress(event: { nativeEvent: unknown }): boolean {
   return shiftKey && !metaKey && !ctrlKey;
 }
 
+export function isDesktopApp(): boolean {
+  return Platform.OS === "web" && typeof navigator !== "undefined" && navigator.userAgent.includes("Electron/");
+}
+
+// Reports when Cmd (Ctrl on Windows and Linux) is held by itself. Like Paseo's own sidebar, it waits a moment, so a
+// quick shortcut does not flash the row numbers, and it ends when Shift joins or the window loses focus.
+export function attachModifierHold(onChange: (held: boolean) => void) {
+  const modifier = navigator.userAgent.includes("Mac") ? "Meta" : "Control";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const release = () => {
+    clearTimeout(timer);
+    onChange(false);
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Shift") release();
+    if (event.key !== modifier || event.shiftKey || event.repeat) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => onChange(true), 150);
+  };
+  const onKeyUp = (event: KeyboardEvent) => {
+    if (event.key === modifier) release();
+  };
+  window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("keyup", onKeyUp, true);
+  window.addEventListener("blur", release);
+  return () => {
+    clearTimeout(timer);
+    window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("keyup", onKeyUp, true);
+    window.removeEventListener("blur", release);
+  };
+}
+
 // Makes a node focusable on web and passes its key presses to onKey. onKey returns true when it used the key.
 // The snooze time columns use it for the arrow keys and typed digits.
 export function attachKeyInput(
