@@ -327,6 +327,7 @@ export type WorkspaceMenuProps = {
     run: () => void;
   };
   snooze: MenuSnooze;
+  pin: MenuPin;
   view: PluginSidebarViewProps;
 };
 
@@ -341,6 +342,9 @@ export type MenuSnooze = {
   run: (until: Date | null) => void;
 };
 
+// The pin of the row: the chat's own pin on a chat row, and the workspace pin on a workspace row. run toggles it.
+export type MenuPin = { pinned: boolean; pending: boolean; run: () => void };
+
 export function WorkspaceMenu({
   menu,
   kind,
@@ -351,6 +355,7 @@ export function WorkspaceMenu({
   knownLabels,
   settle,
   snooze,
+  pin,
   view,
 }: WorkspaceMenuProps) {
   const { colors } = view.theme;
@@ -522,19 +527,22 @@ export function WorkspaceMenu({
         onPress={() => setSnoozeStep("presets")}
       />
     </View>}
+    <MenuRow
+      icon={pin.pinned ? "PinOff" : "Pin"}
+      label={(pin.pinned ? "Unpin " : "Pin ") + kind}
+      disabled={pin.pending}
+      sheet={isSheet}
+      colors={colors}
+      onHover={closeSubmenu}
+      onPress={() => {
+        dismissAll();
+        pin.run();
+      }}
+    />
     {divider}
     <Text numberOfLines={1} style={[isSheet ? s.sheetSectionLabel : s.menuSectionLabel, { color: colors.foregroundMuted }]}>
       {scopeLabel}
     </Text>
-    <MenuRow
-      icon={item.pinnedAt ? "PinOff" : "Pin"}
-      label={item.pinnedAt ? "Unpin workspace" : "Pin workspace"}
-      disabled={busy}
-      sheet={isSheet}
-      colors={colors}
-      onHover={closeSubmenu}
-      onPress={() => void runAction("pin", () => paseo.workspaces.ref(workspace).setPinned(!item.pinnedAt), { closeOnSuccess: true })}
-    />
     <MenuRow
       icon="Pencil"
       label="Rename workspace…"
