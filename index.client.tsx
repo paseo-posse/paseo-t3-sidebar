@@ -593,11 +593,11 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
     {/* The fill uses the foreground color because surface2 can equal the sidebar background, as in the Light theme. */}
     {active && <View pointerEvents="none"
       style={[s.rowFill, { backgroundColor: colors.foreground, opacity: marked ? 0.11 : 0.05 }]} />}
-    {selected && !select.active && <View pointerEvents="none" style={[s.activeBar, { backgroundColor: colors.foreground }]} />}
+    {selected && <View pointerEvents="none" style={[s.activeBar, { backgroundColor: colors.foreground }]} />}
     <Pressable accessibilityRole="button"
       accessibilityLabel={[title, select.checked && "Selected", item.projectDisplayName, pin.pinned && "Pinned", provider?.name, status, !working && !snoozed && age, pullRequest?.label, ...details]
         .filter(Boolean).join(", ")}
-      accessibilityState={{ selected: select.active ? select.checked : selected }}
+      accessibilityState={{ selected: marked }}
       onPress={event => {
         const shift = isShiftPress(event);
         if (select.active || shift) select.press(shift);
