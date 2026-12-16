@@ -7,12 +7,17 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, ProjectIcon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
-  attachVerticalResizeHandle, getPopoverPosition, installPopoverStyles,
+  attachEscapeKey, attachVerticalResizeHandle, getPopoverPosition, installPopoverStyles, isShiftPress,
   loadSectionHeights, loadSidebarMode, saveSectionHeights, saveSidebarMode, type ResizeHandleVisualState,
   type SidebarMode as Mode, type StoredSectionHeights,
 } from "./client/web";
+import {
+  SelectionBar, keepVisibleRows, selectRange, selectRows, toggleRow, type Selection,
+} from "./client/selection";
 import { formatWakeTime } from "./client/snooze-picker";
-import { WorkspaceMenu, useCardMenu, type MenuPin, type MenuSnooze } from "./client/workspace-menu";
+import {
+  RowMenu, archiveWorkspace, useCardMenu, useMenuState, type MenuPin, type MenuSettle, type MenuSnooze, type MenuState,
+} from "./client/workspace-menu";
 
 const settledKey = "thread-inbox.settled";
 // The wake time of a snoozed chat, as ISO text. Nothing changes it when the time passes. Each client compares it
@@ -500,13 +505,19 @@ function PullRequestIcon({ state, colors }: { state: PullRequestState; colors: C
 
 type FindPullRequest = ReturnType<typeof useWorkspacePullRequests>;
 
+// The selection state of one row. While rows are selected, a press changes the selection and does not open the row.
+// showMenu opens the menu of the selection, and is null on a row that is not selected.
+type RowSelect = { active: boolean; checked: boolean; press: (range: boolean) => void; showMenu: MenuState["show"] | null };
+// A write of a bulk action. row is the key of the row that it changes.
+type BulkTask = { row: string; run: () => Promise<unknown> };
+
 // pendingSnooze is undefined when no snooze write is pending, and null when a pending write wakes the chat.
-function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin, now, hasPendingPermissions, findPullRequest, chatCountByWorkspace, knownLabels, change, snooze, pinChat, view }: {
+function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin, now, hasPendingPermissions, findPullRequest, chatCountByWorkspace, knownLabels, change, snooze, pinChat, select, view }: {
   reference: AgentRef; shelf: Shelf; pendingSettled: boolean | undefined; pendingSnooze: string | null | undefined;
   pendingPin: boolean | undefined; now: number;
   hasPendingPermissions: boolean; findPullRequest: FindPullRequest;
   chatCountByWorkspace: ReadonlyMap<string, number>; knownLabels: readonly string[];
-  change: Change; snooze: Snooze; pinChat: PinChat; view: Props;
+  change: Change; snooze: Snooze; pinChat: PinChat; select: RowSelect; view: Props;
 }) {
   const agent = useAgent(reference);
   if (!agent) return null;
@@ -518,7 +529,7 @@ function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin
   const title = agent.title || "Untitled thread";
   return <ThreadCard reference={reference} workspace={agent.workspace}
     state={shelf === "settled" || shelf === "snoozed" ? shelf : activeChatState(agent, hasPendingPermissions)}
-    pending={pendingSettled !== undefined} settledFlag={settledFlag} change={change} view={view} snooze={{
+    pending={pendingSettled !== undefined} settledFlag={settledFlag} change={change} select={select} view={view} snooze={{
       until: wakeTime !== null && wakeTime > now ? wakeTime : null,
       // Work ends a snooze at once, so Snooze is not offered for a running chat.
       available: !settledFlag && !isRunning(agent),
@@ -531,29 +542,27 @@ function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin
     pullRequest={findPullRequest(agent.workspace.hostId, agent.workspace.id)} />;
 }
 
-type RowSettle = { settled: boolean; pending: boolean; run: () => void };
-
 // The row that Chats and Workspaces share. The settle button fills the end of the row, after a divider.
 //   [status]  title                     [PR] | [settle]
 //   [project] project name   [provider] [time] |
 // Only chat rows have a provider. details adds row-specific facts to the accessibility label. On a snoozed row, the
-// time is the wake time and the end button wakes the row.
+// time is the wake time and the end button wakes the row. While rows are selected, a check box replaces the end button.
 function SidebarRow({ kind, workspace, item, state, title, selected, age, provider, pullRequest, chatCount, knownLabels, details = [],
-  onPress, settle, snooze, pin, view }: {
+  onPress, settle, snooze, pin, select, view }: {
   kind: "chat" | "workspace"; workspace: WorkspaceRef; item: PluginWorkspaceSnapshot; state: ChatState;
   title: string; selected: boolean; age: string; provider?: { name: string; hostId: string };
   pullRequest: WorkspacePullRequest | null; chatCount: number; knownLabels: readonly string[]; details?: (string | null)[];
-  onPress: () => void; settle: RowSettle; snooze: MenuSnooze; pin: MenuPin; view: Props;
+  onPress: () => void; settle: MenuSettle; snooze: MenuSnooze; pin: MenuPin; select: RowSelect; view: Props;
 }) {
   const [hover, setHover] = React.useState(false);
   const [actionHover, setActionHover] = React.useState(false);
   const cardRef = React.useRef<View>(null);
-  const menu = useCardMenu(cardRef);
+  const menu = useCardMenu(cardRef, select.showMenu);
   const { colors } = view.theme;
   const compact = view.layout.compact;
   const working = state === "working";
   const snoozed = state === "snoozed";
-  const active = selected || hover || menu.open;
+  const active = select.active ? select.checked || hover : selected || hover || menu.open;
   const muted = (state === "settled" || snoozed) && !active;
   const attentionColor = state === "needsInput" ? colors.statusWarning
     : state === "failed" ? colors.statusDanger
@@ -573,9 +582,15 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
     {attentionColor && <View pointerEvents="none"
       style={[s.attentionTint, { backgroundColor: attentionColor, opacity: active ? 0.24 : 0.16 }]} />}
     <Pressable accessibilityRole="button"
-      accessibilityLabel={[title, item.projectDisplayName, pin.pinned && "Pinned", provider?.name, status, !working && !snoozed && age, pullRequest?.label, ...details]
+      accessibilityLabel={[title, select.checked && "Selected", item.projectDisplayName, pin.pinned && "Pinned", provider?.name, status, !working && !snoozed && age, pullRequest?.label, ...details]
         .filter(Boolean).join(", ")}
-      accessibilityState={{ selected }} onPress={onPress} onLongPress={menu.openNative}
+      accessibilityState={{ selected: select.active ? select.checked : selected }}
+      onPress={event => {
+        const shift = isShiftPress(event);
+        if (select.active || shift) select.press(shift);
+        else onPress();
+      }}
+      onLongPress={menu.openNative}
       accessibilityActions={Platform.OS === "web" ? undefined : [{ name: actions, label: actions }]}
       onAccessibilityAction={event => { if (event.nativeEvent.actionName === actions) menu.openNative(); }}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
@@ -596,10 +611,17 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
           : <Text style={[s.small, s.time, { color: colors.foregroundMuted }]}>{age}</Text>}
       </View>
     </Pressable>
-    <WorkspaceMenu key={menu.key} menu={menu} kind={kind} title={title} workspace={workspace} item={item}
-      chatCount={chatCount} knownLabels={knownLabels} view={view} settle={settle} snooze={snooze} pin={pin} />
+    <RowMenu key={menu.key} menu={menu} kind={kind} title={title} view={view}
+      target={{ type: "row", workspace, item, knownLabels, chatCount, select: () => select.press(false) }}
+      settle={settle} snooze={snooze} pin={pin} />
     {/* On hover the pin changes to a crossed-out pin, so the click reads as unpin. */}
-    <Pressable accessibilityRole="button"
+    {select.active ? <Pressable accessibilityRole="button" accessibilityLabel={(select.checked ? "Deselect " : "Select ") + title}
+      onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
+      onPress={event => select.press(isShiftPress(event))}
+      style={[s.action, compact && s.actionCompact, { borderLeftColor: colors.border }]}>
+      <Icon name={select.checked ? "SquareCheck" : "Square"} size={16}
+        color={select.checked ? colors.foreground : colors.foregroundMuted} />
+    </Pressable> : <Pressable accessibilityRole="button"
       accessibilityLabel={(unpinAction ? "Unpin " : snoozed ? "Wake " : settle.settled ? "Restore " : "Settle ") + title}
       onHoverIn={() => { setHover(true); setActionHover(true); }}
       onHoverOut={() => { setHover(false); setActionHover(false); }}
@@ -610,13 +632,13 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
         <Icon name={unpinAction ? (actionHot ? "PinOff" : "Pin") : snoozed || settle.settled ? "Undo2" : "Check"} size={14}
           color={actionHot ? colors.foreground : colors.foregroundMuted} />
       </View>
-    </Pressable>
+    </Pressable>}
   </View>;
 }
 
-function ThreadCard({ reference, workspace, state, pending, settledFlag, change, snooze, pin, view, title, provider, activity, chatCount, knownLabels, pullRequest }: {
+function ThreadCard({ reference, workspace, state, pending, settledFlag, change, snooze, pin, select, view, title, provider, activity, chatCount, knownLabels, pullRequest }: {
   reference: AgentRef; workspace: WorkspaceRef; state: ChatState; pending: boolean; settledFlag: boolean;
-  change: Change; snooze: MenuSnooze; pin: MenuPin; view: Props; title: string; provider: string; activity: string; chatCount: number;
+  change: Change; snooze: MenuSnooze; pin: MenuPin; select: RowSelect; view: Props; title: string; provider: string; activity: string; chatCount: number;
   knownLabels: readonly string[]; pullRequest: WorkspacePullRequest | null;
 }) {
   const item = useWorkspace(workspace);
@@ -626,19 +648,19 @@ function ThreadCard({ reference, workspace, state, pending, settledFlag, change,
     age={state === "snoozed" && snooze.until !== null ? formatWakeTime(snooze.until) : formatAge(activity)}
     provider={{ name: provider, hostId: reference.hostId }} pullRequest={pullRequest}
     chatCount={chatCount} knownLabels={knownLabels}
-    onPress={() => view.navigation.openAgent(reference)} view={view} snooze={snooze} pin={pin} settle={{
+    onPress={() => view.navigation.openAgent(reference)} view={view} snooze={snooze} pin={pin} select={select} settle={{
       settled: settledFlag, pending,
       run: () => change(reference, !settledFlag, title),
     }} />;
 }
 
 // One row per workspace: the most urgent state of its chats, and its PR.
-function WorkspaceCard({ row, pending, snoozePending, now, pullRequest, chatCount, knownLabels, settleWorkspace, snoozeWorkspace, pinWorkspace, view }: {
+function WorkspaceCard({ row, pending, snoozePending, now, pullRequest, chatCount, knownLabels, settleWorkspace, snoozeWorkspace, pinWorkspace, select, view }: {
   row: WorkspaceRow; pending: boolean; snoozePending: boolean; now: number; pullRequest: WorkspacePullRequest | null;
   chatCount: number; knownLabels: readonly string[];
   settleWorkspace: (row: WorkspaceRow, settled: boolean, title: string) => Promise<boolean>;
   snoozeWorkspace: (row: WorkspaceRow, until: Date | null, title: string) => Promise<boolean>;
-  pinWorkspace: (workspace: WorkspaceRef, pinned: boolean, title: string) => Promise<void>; view: Props;
+  pinWorkspace: (workspace: WorkspaceRef, pinned: boolean, title: string) => Promise<void>; select: RowSelect; view: Props;
 }) {
   const item = useWorkspace(row.reference);
   const targetTitle = useAgent(row.target, agent => agent.title || "Untitled thread");
@@ -672,8 +694,8 @@ function WorkspaceCard({ row, pending, snoozePending, now, pullRequest, chatCoun
       : formatAge(item.statusEnteredAt ?? item.lastPromptAt ?? item.createdAt)}
     pullRequest={pullRequest} chatCount={chatCount} knownLabels={knownLabels}
     details={[chatText, targetTitle && "opens " + targetTitle]}
-    onPress={() => view.navigation.openAgent(row.target)} view={view} settle={{
-      settled: settledFlag, pending, run: toggleSettled,
+    onPress={() => view.navigation.openAgent(row.target)} select={select} view={view} settle={{
+      settled: settledFlag, pending, chats: chatCount, run: toggleSettled,
     }} snooze={{
       until: wakeTime,
       available: row.state !== "working" && snoozableCount > 0,
@@ -747,6 +769,16 @@ function Inbox(view: Props) {
   const measuredHeightsRef = React.useRef({ sections: 0, inbox: 0, working: 0, settled: 0, settledContent: 0 });
   const dragRef = React.useRef<{ snapshot: DragSnapshot; latest: StoredSectionHeights | null } | null>(null);
   const [error, setError] = React.useState("");
+  // null while no selection is in progress. A selection can be empty, for example after the last row is deselected.
+  const [selection, setSelection] = React.useState<Selection | null>(null);
+  const selectionMenu = useMenuState();
+  const headerRef = React.useRef<View>(null);
+  const exitSelection = React.useCallback(() => setSelection(null), []);
+  React.useEffect(() => attachEscapeKey(selection !== null, exitSelection), [selection !== null]);
+  const modeRef = React.useRef(mode);
+  modeRef.current = mode;
+  const activeWorkspaceRef = React.useRef(view.active.workspace);
+  activeWorkspaceRef.current = view.active.workspace;
   const { pending, write: writeSettled } = useStoredValue(storedSettled);
   // A null wake time wakes the chat.
   const { pending: pendingSnooze, write: writeSnooze } = useStoredValue(storedSnooze);
@@ -991,11 +1023,19 @@ function Inbox(view: Props) {
     setPicker(true);
   }
 
+  // Settle also ends a snooze, so a restored chat returns to the Inbox.
+  const storeSettled = (agent: AgentRef, settled: boolean) =>
+    writeSettled(agent, settled, { [settledKey]: settled || null, ...(settled ? { [snoozedKey]: null } : {}) });
+  const storeSnooze = (agent: AgentRef, until: Date | null) => {
+    const text = until?.toISOString() ?? null;
+    return writeSnooze(agent, text, { [snoozedKey]: text });
+  };
+  const storePinned = (agent: AgentRef, pinned: boolean) => writePinned(agent, pinned, { [pinnedKey]: pinned || null });
+
   const change: Change = async (agent, settled, title) => {
     setError("");
     try {
-      // Settle also ends a snooze, so a restored chat returns to the Inbox.
-      return await writeSettled(agent, settled, { [settledKey]: settled || null, ...(settled ? { [snoozedKey]: null } : {}) });
+      return await storeSettled(agent, settled);
     } catch (cause) {
       setError("Could not " + (settled ? "settle " : "restore ") + title + ". " +
         (cause instanceof Error ? cause.message : String(cause)));
@@ -1011,10 +1051,9 @@ function Inbox(view: Props) {
   };
 
   const snooze: Snooze = async (agent, until, title) => {
-    const text = until?.toISOString() ?? null;
     if (title !== null) setError("");
     try {
-      return await writeSnooze(agent, text, { [snoozedKey]: text });
+      return await storeSnooze(agent, until);
     } catch (cause) {
       // The automatic wake has no user action to report. The chat still shows in Working, and the next client
       // that loads it tries again.
@@ -1055,7 +1094,7 @@ function Inbox(view: Props) {
   const pinChat: PinChat = async (agent, pinned, title) => {
     setError("");
     try {
-      await writePinned(agent, pinned, { [pinnedKey]: pinned || null });
+      await storePinned(agent, pinned);
     } catch (cause) {
       setError("Could not " + (pinned ? "pin " : "unpin ") + title + ". " +
         (cause instanceof Error ? cause.message : String(cause)));
@@ -1075,6 +1114,110 @@ function Inbox(view: Props) {
     : shelves.find(group => group.key === shelf)?.items.length ?? 0;
   const workingCount = shelfCount("working");
   const workingShown = workingCount > 0 && workingOpen;
+  const shelfOpen: Record<Shelf, boolean> = { inbox: true, working: workingOpen, snoozed: snoozedOpen, settled: settledOpen };
+  const visibleKeys = shelfOrder.filter(shelf => shelfOpen[shelf]).flatMap(shelf => mode === "workspaces"
+    ? workspaceShelves[shelf].map(row => row.reference.key)
+    : shelves.find(group => group.key === shelf)?.items.map(chat => chat.key) ?? []);
+  React.useEffect(() => {
+    setSelection(previous => previous && keepVisibleRows(previous, visibleKeys));
+  }, [visibleKeys.join("\u0000")]);
+
+  // useAgents returns refs, so the group key carries what the bulk actions need to know about each selected chat.
+  const rowKeyOf = (agent: PluginAgentSnapshot) => mode === "workspaces" ? agent.workspace.key : agent.ref.key;
+  const selectedChats = useAgents({
+    where: agent => selection !== null && selection.keys.has(rowKeyOf(agent)) && onShelves(agent),
+    groupBy: agent => [
+      rowKeyOf(agent), Number(isSettled(agent)), Number(isRunning(agent)), Number(isPinned(agent)), wakeTime(agent) ?? "",
+    ].join("\u0000"),
+  }).flatMap(group => {
+    const [row, settled, running, pinned, wake] = group.key.split("\u0000");
+    return group.items.map(reference => ({
+      reference, row, settled: settled === "1", running: running === "1", pinned: pinned === "1",
+      snoozedUntil: wake && Number(wake) > now ? Number(wake) : null,
+    }));
+  });
+  const selectedWorkspaceKeys = new Set(selectedChats.map(chat => workspaceByAgent.get(chat.reference.key)));
+  const selectedWorkspaces = workspaceGroups.flatMap(group => group.items).filter(item => selectedWorkspaceKeys.has(item.key));
+  // Archive also stops the chats of these workspaces that are not selected.
+  const runningInSelectedWorkspaces = useAgents({
+    where: agent => isRunning(agent) && selectedWorkspaceKeys.has(agent.workspace.key) && workspaceByAgent.has(agent.ref.key),
+  }).length;
+
+  // Ends the selection at once, like the row actions, and then runs all writes. When some fail, it shows the first
+  // reason and selects their rows again, unless the user started another selection or changed the mode meanwhile.
+  // Resolves to true when all writes were stored.
+  const runSelected = async (verb: string, unit: string, tasks: readonly BulkTask[]) => {
+    exitSelection();
+    setError("");
+    const results = await Promise.allSettled(tasks.map(task => task.run()));
+    const failures = results.flatMap((result, index) =>
+      result.status === "rejected" ? [{ row: tasks[index].row, cause: result.reason as unknown }] : []);
+    if (failures.length === 0) return true;
+    if (modeRef.current === mode) setSelection(previous => previous ?? selectRows(failures.map(failure => failure.row)));
+    const { cause } = failures[0];
+    setError(`Could not ${verb} ${failures.length} of ${tasks.length} ${unit}. ` + (cause instanceof Error ? cause.message : String(cause)));
+    return false;
+  };
+
+  // Like one row: settle the chats that are not settled, or restore them all when every chat is settled.
+  const allSettled = selectedChats.length > 0 && selectedChats.every(chat => chat.settled);
+  const settleSelected = async () => {
+    const stored = await runSelected(allSettled ? "restore" : "settle", "chats", selectedChats
+      .filter(chat => chat.settled === allSettled)
+      .map(chat => ({ row: chat.row, run: () => storeSettled(chat.reference, !allSettled) })));
+    // Like one workspace row: settling the open workspace on desktop leaves it. See WorkspaceCard.
+    const open = activeWorkspaceRef.current;
+    if (!stored || allSettled || mode !== "workspaces" || view.layout.compact || !open || !selectedWorkspaceKeys.has(open.key)) return;
+    const project = projects.find(entry => entry.key === projectByWorkspace.get(open.key));
+    if (project) view.navigation.openProject(project);
+  };
+
+  // A row in Working does not offer Snooze, also when some of its chats are idle.
+  const workingRows = new Set(mode === "workspaces" ? workspaceShelves.working.map(row => row.reference.key) : []);
+  const snoozableChats = selectedChats.filter(chat => !chat.settled && !chat.running && !workingRows.has(chat.row));
+  const snoozedChats = selectedChats.filter(chat => chat.snoozedUntil !== null);
+  const snoozeSelected = (until: Date | null) => runSelected(until ? "snooze" : "wake", "chats",
+    (until ? snoozableChats : snoozedChats).map(chat => ({ row: chat.row, run: () => storeSnooze(chat.reference, until) })));
+
+  // Pin the rows that are not pinned, or unpin them all when every row is pinned.
+  const allPinned = selectedChats.length > 0 && selectedChats.every(chat => chat.pinned);
+  const pinSelected = () => mode === "workspaces"
+    ? runSelected(allPinned ? "unpin" : "pin", "workspaces", selectedWorkspaces
+      .filter(workspace => pinnedKeys.has(workspace.key) === allPinned)
+      .map(workspace => ({ row: workspace.key, run: () => paseo.workspaces.ref(workspace).setPinned(!allPinned) })))
+    : runSelected(allPinned ? "unpin" : "pin", "chats", selectedChats
+      .filter(chat => chat.pinned === allPinned)
+      .map(chat => ({ row: chat.row, run: () => storePinned(chat.reference, !allPinned) })));
+
+  const archiveSelected = () => runSelected("archive", "workspaces", selectedWorkspaces.map(workspace => ({
+    // In Chats mode a failed workspace selects one of its chats again.
+    row: selectedChats.find(chat => workspaceByAgent.get(chat.reference.key) === workspace.key)?.row ?? workspace.key,
+    run: () => archiveWorkspace(paseo, workspace),
+  })));
+
+  const selectedCount = selection?.keys.size ?? 0;
+  const selectedUnit = mode === "workspaces" ? "workspace" : "chat";
+  const selectionSettle: MenuSettle = {
+    settled: allSettled, chats: mode === "workspaces" ? selectedChats.length : undefined,
+    pending: selectedChats.some(chat => pending.has(chat.reference.key)), run: () => void settleSelected(),
+  };
+  const selectionSnooze: MenuSnooze = {
+    until: snoozedChats.length > 0 ? Math.min(...snoozedChats.map(chat => chat.snoozedUntil ?? Infinity)) : null,
+    available: snoozableChats.length > 0,
+    pending: selectedChats.some(chat => pendingSnooze.has(chat.reference.key)),
+    chats: { snooze: snoozableChats.length, wake: snoozedChats.length, total: selectedChats.length },
+    run: until => void snoozeSelected(until),
+  };
+  const showSelectionMenu = (snoozeTimes: boolean) =>
+    selectionMenu.show(getPopoverPosition(headerRef.current, 232, 300), snoozeTimes);
+  const selectOf = (key: string): RowSelect => {
+    const checked = selection?.keys.has(key) ?? false;
+    return {
+      active: selection !== null, checked, showMenu: checked ? selectionMenu.show : null,
+      press: range => setSelection(previous => range ? selectRange(previous, key, visibleKeys) : toggleRow(previous, key)),
+    };
+  };
+
   const resizable = Platform.OS === "web" && !view.layout.compact;
   const snoozedCount = shelfCount("snoozed");
 
@@ -1153,18 +1296,23 @@ function Inbox(view: Props) {
       chatCount={chatCountByWorkspace.get(row.reference.key) ?? row.chats.length} knownLabels={knownLabels}
       pullRequest={findPullRequest(row.reference.hostId, row.reference.id)}
       pending={row.chats.some(chat => pending.has(chat.reference.key))}
-      snoozeWorkspace={snoozeWorkspace} now={now}
+      snoozeWorkspace={snoozeWorkspace} now={now} select={selectOf(row.reference.key)}
       snoozePending={row.chats.some(chat => pendingSnooze.has(chat.reference.key))} />)
     : shelves.find(group => group.key === shelf)?.items.map(reference =>
     <ThreadRow key={reference.key} reference={reference} shelf={shelf} pendingSettled={pending.get(reference.key)}
       pendingSnooze={pendingSnooze.get(reference.key)} pendingPin={pendingPin.get(reference.key)} now={now} snooze={snooze}
       hasPendingPermissions={hasPendingPermissions(reference.hostId, reference.id)} findPullRequest={findPullRequest}
       chatCountByWorkspace={chatCountByWorkspace} knownLabels={knownLabels}
-      change={change} pinChat={pinChat} view={view} />);
+      change={change} pinChat={pinChat} select={selectOf(reference.key)} view={view} />);
 
   return <View testID="thread-inbox-layout"
     style={[s.panel, view.layout.compact && s.panelCompact]}>
-    <View style={[s.sectionHeader, { minHeight: view.layout.compact ? 40 : 32 }]}>
+    <View ref={headerRef} style={[s.sectionHeader, { minHeight: view.layout.compact ? 40 : 32 }]}>
+      {selection ? <SelectionBar count={selectedCount} settleLabel={allSettled ? "Restore" : "Settle"}
+        canSnooze={selectionSnooze.available && !selectionSnooze.pending}
+        canAct={selectedChats.length > 0 && !selectionSettle.pending} compact={view.layout.compact} colors={colors}
+        onSnooze={() => showSelectionMenu(true)} onSettle={selectionSettle.run} onMore={() => showSelectionMenu(false)}
+        onExit={exitSelection} /> : <>
       <View accessibilityRole="tablist" style={[s.segment, { backgroundColor: colors.surface0, borderColor: colors.border }]}>
         {(["chats", "workspaces"] as const).map(option => <Pressable key={option} accessibilityRole="tab"
           accessibilityState={{ selected: mode === option }} onPress={() => { setMode(option); saveSidebarMode(option); }} hitSlop={{ top: 6, bottom: 6 }}
@@ -1199,7 +1347,19 @@ function Inbox(view: Props) {
         ]}>
         <Icon name="ListFilter" size={14} color={picker || filterHover ? colors.foreground : colors.foregroundMuted} />
       </Pressable>}
+      </>}
     </View>
+    {selection && <RowMenu key={selectionMenu.key} menu={selectionMenu} kind={selectedUnit} view={view}
+      title={selectedCount + " " + selectedUnit + (selectedCount === 1 ? "" : "s")}
+      target={{
+        type: "selection", workspaces: selectedWorkspaces, runningCount: runningInSelectedWorkspaces,
+        archive: () => void archiveSelected(),
+        chatCount: selectedWorkspaces.reduce((count, workspace) => count + (chatCountByWorkspace.get(workspace.key) ?? 0), 0),
+      }}
+      settle={selectionSettle} snooze={selectionSnooze}
+      pin={{
+        pinned: allPinned, pending: selectedChats.some(chat => pendingPin.has(chat.reference.key)), run: () => void pinSelected(),
+      }} />}
     <Modal transparent visible={picker} animationType="fade" onRequestClose={closePicker}>
       <View style={s.menuBackdrop}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close project filter" onPress={closePicker} style={s.menuDismiss} />
@@ -1307,7 +1467,8 @@ const s = StyleSheet.create({
   popoverRowCompact: { minHeight: 44 },
   projectLabel: { flex: 1, fontSize: 13, fontWeight: "500" },
   list: { paddingHorizontal: 6, paddingVertical: 4 },
-  card: { flexDirection: "row", marginVertical: 1, borderRadius: 6 },
+  // Shift+click would also select the text between two rows, and react-native-web then drops the press.
+  card: { userSelect: "none", flexDirection: "row", marginVertical: 1, borderRadius: 6 },
   attentionTint: { ...StyleSheet.absoluteFillObject, borderRadius: 6 },
   settledMuted: { opacity: 0.7 },
   rowBody: { flex: 1, minWidth: 0, gap: 2, paddingLeft: 8, paddingRight: 8, paddingVertical: 6 },
