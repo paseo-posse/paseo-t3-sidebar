@@ -42,16 +42,40 @@ export function attachContextMenu(
   return () => target.removeEventListener("contextmenu", openMenu);
 }
 
+// The active Escape handlers, oldest first. Only the newest one runs, so Escape closes a menu before it clears the
+// selection beneath the menu.
+const escapeHandlers: (() => void)[] = [];
+
 export function attachEscapeKey(active: boolean, onEscape: () => void) {
   if (!active || Platform.OS !== "web" || typeof window === "undefined") return;
+  // Paseo reads Escape before this handler, and it interrupts the open chat's running agent. It leaves Escape alone
+  // while an element of the Popover API is open, so an empty one stays open here.
+  const marker = document.createElement("div");
+  marker.setAttribute("popover", "manual");
+  marker.style.cssText = "width:0;height:0;padding:0;border:0;pointer-events:none;background:transparent";
+  document.body.append(marker);
+  marker.showPopover?.();
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || escapeHandlers.at(-1) !== onEscape) return;
     event.preventDefault();
-    event.stopPropagation();
+    event.stopImmediatePropagation();
     onEscape();
   };
+  escapeHandlers.push(onEscape);
   window.addEventListener("keydown", onKeyDown, true);
-  return () => window.removeEventListener("keydown", onKeyDown, true);
+  return () => {
+    window.removeEventListener("keydown", onKeyDown, true);
+    escapeHandlers.splice(escapeHandlers.indexOf(onEscape), 1);
+    marker.remove();
+  };
+}
+
+// True for a press with Shift held, and without Cmd or Ctrl, which Paseo uses for other presses. Native presses have
+// no Shift.
+export function isShiftPress(event: { nativeEvent: unknown }): boolean {
+  if (Platform.OS !== "web") return false;
+  const { shiftKey, metaKey, ctrlKey } = event.nativeEvent as MouseEvent;
+  return shiftKey && !metaKey && !ctrlKey;
 }
 
 // Makes a node focusable on web and passes its key presses to onKey. onKey returns true when it used the key.

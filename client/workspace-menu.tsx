@@ -16,6 +16,7 @@ import {
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import {
   usePaseo,
+  useWorkspace,
   type PluginSidebarViewProps,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
@@ -61,21 +62,32 @@ function formatChatCount(count: number): string {
   return count === 1 ? "1 chat" : `${count} chats`;
 }
 
-// The context menu opens on right-click (web), long press (phones), or a named screen reader action (iOS reads its name).
-// Each open remounts the menu, so it starts fresh with no stale error or dialog state.
-export function useCardMenu(cardRef: React.RefObject<View | null>) {
-  const [menu, setMenu] = React.useState({ open: false, position: { left: 8, top: 8 }, key: 0 });
-  React.useEffect(() => attachContextMenu(cardRef.current, position =>
-    setMenu(previous => ({ open: true, position, key: previous.key + 1 }))), []);
-  const openNative = () => {
-    if (Platform.OS === "web") return;
-    setMenu(previous => ({ ...previous, open: true, key: previous.key + 1 }));
-  };
+type MenuPosition = { left: number; top: number };
+
+// Each open remounts the menu, so it starts fresh with no stale error or dialog state. Without a position, the menu
+// keeps the last one, which only a desktop popover uses. snooze opens the menu at the Snooze times.
+export function useMenuState() {
+  const [menu, setMenu] = React.useState({ open: false, snooze: false, position: { left: 8, top: 8 }, key: 0 });
+  const open = React.useCallback((position: MenuPosition | null, snooze = false) => setMenu(previous =>
+    ({ open: true, snooze, position: position ?? previous.position, key: previous.key + 1 })), []);
   const close = React.useCallback(() => setMenu(previous => ({ ...previous, open: false })), []);
-  return { ...menu, openNative, close };
+  return { ...menu, show: open, close };
 }
 
-export type CardMenuState = ReturnType<typeof useCardMenu>;
+export type MenuState = ReturnType<typeof useMenuState>;
+
+// The context menu opens on right-click (web), long press (phones), or a named screen reader action (iOS reads its name).
+// A selected row passes showSelectionMenu, which opens the menu of the whole selection instead.
+export function useCardMenu(cardRef: React.RefObject<View | null>, showSelectionMenu: MenuState["show"] | null) {
+  const menu = useMenuState();
+  const showRef = React.useRef(menu.show);
+  showRef.current = showSelectionMenu ?? menu.show;
+  React.useEffect(() => attachContextMenu(cardRef.current, position => showRef.current(position)), []);
+  const openNative = () => {
+    if (Platform.OS !== "web") showRef.current(null);
+  };
+  return { ...menu, openNative };
+}
 
 function ErrorBanner({ message, colors }: { message: string; colors: Colors }) {
   const backgroundColor = withAlpha(colors.statusDanger, 0.12, colors.surface2);
@@ -313,19 +325,31 @@ function SuggestChip({ label, compact, disabled, colors, onAdd }: {
   </Pressable>;
 }
 
-export type WorkspaceMenuProps = {
-  menu: CardMenuState;
-  kind: "chat" | "workspace";
-  title: string;
+// What the menu acts on: the workspace of one row, or the selected rows.
+// Archive always takes whole workspaces, so a selection lists the workspaces of its rows. chatCount counts the chats
+// that archive removes, also the ones that are not selected.
+export type MenuTarget = {
+  type: "row";
   workspace: WorkspaceRef;
   item: PluginWorkspaceSnapshot;
-  chatCount: number;
   knownLabels: readonly string[];
-  settle: {
-    settled: boolean;
-    pending: boolean;
-    run: () => void;
-  };
+  chatCount: number;
+  select: () => void;
+} | {
+  type: "selection";
+  workspaces: readonly WorkspaceRef[];
+  chatCount: number;
+  runningCount: number;
+  // Rejects with a message when the host does not archive a workspace.
+  archive: () => Promise<void>;
+};
+
+export type RowMenuProps = {
+  menu: MenuState;
+  kind: "chat" | "workspace";
+  title: string;
+  target: MenuTarget;
+  settle: MenuSettle;
   snooze: MenuSnooze;
   pin: MenuPin;
   view: PluginSidebarViewProps;
@@ -333,31 +357,43 @@ export type WorkspaceMenuProps = {
 
 // until is the wake time while the row is snoozed, and the menu then shows Wake now. available is false when Snooze
 // has no chat to set aside, for example a working or settled chat. Workspace rows give the chat counts that
-// Snooze and Wake now change. run(null) wakes the row.
+// Snooze and Wake now change. total is the number of selected chats, which can include chats that cannot be snoozed.
+// run(null) wakes the row.
 export type MenuSnooze = {
   until: number | null;
   available: boolean;
   pending: boolean;
-  chats?: { snooze: number; wake: number };
+  chats?: { snooze: number; wake: number; total?: number };
   run: (until: Date | null) => void;
 };
+
+// chats is the number of chats that a workspace row or a selection settles or restores.
+export type MenuSettle = { settled: boolean; pending: boolean; chats?: number; run: () => void };
 
 // The pin of the row: the chat's own pin on a chat row, and the workspace pin on a workspace row. run toggles it.
 export type MenuPin = { pinned: boolean; pending: boolean; run: () => void };
 
-export function WorkspaceMenu({
+function WorkspaceName({ workspace, color }: { workspace: WorkspaceRef; color: string }) {
+  const name = useWorkspace(workspace, item => item.title || item.name);
+  return <Text numberOfLines={1} style={[s.impactValue, { color }]}>{name}</Text>;
+}
+
+// The host reports a failed archive in the result, so it does not reject by itself.
+export async function archiveWorkspace(paseo: ReturnType<typeof usePaseo>, workspace: WorkspaceRef) {
+  const { error } = await paseo.workspaces.ref(workspace).archive();
+  if (error) throw new Error(error);
+}
+
+export function RowMenu({
   menu,
   kind,
   title,
-  workspace,
-  item,
-  chatCount,
-  knownLabels,
+  target,
   settle,
   snooze,
   pin,
   view,
-}: WorkspaceMenuProps) {
+}: RowMenuProps) {
   const { colors } = view.theme;
   const compact = view.layout.compact;
   const isSheet = compact || Platform.OS !== "web";
@@ -365,7 +401,7 @@ export function WorkspaceMenu({
   const windowSize = useWindowDimensions();
 
   const [activeDialog, setActiveDialog] = React.useState<DialogKind | null>(null);
-  const [snoozeStep, setSnoozeStep] = React.useState<SnoozeStep | null>(null);
+  const [snoozeStep, setSnoozeStep] = React.useState<SnoozeStep | null>(menu.snooze ? "presets" : null);
   const [pick, setPick] = React.useState(() => new Date());
   // The Snooze row's offset in the menu, so the submenu opens beside it.
   const [snoozeRowTop, setSnoozeRowTop] = React.useState(0);
@@ -406,7 +442,7 @@ export function WorkspaceMenu({
     setPendingAction(null);
     setError("");
     setInputFocused(false);
-    if (next === "rename") setRenameValue(item.title ?? item.name);
+    if (next === "rename" && target.type === "row") setRenameValue(target.item.title ?? target.item.name);
     if (next === "labels") setLabelInput("");
     setSnoozeStep(null);
     closeMenu();
@@ -449,47 +485,51 @@ export function WorkspaceMenu({
     }
   };
 
-  const workspaceDisplayName = item.title || item.name;
-  const chatCountText = formatChatCount(chatCount);
+  const row = target.type === "row" ? target : null;
+  const workspaceDisplayName = row && (row.item.title || row.item.name);
   const settleVerb = settle.settled ? "Restore" : "Settle";
   const settleIcon = settle.settled ? "Undo2" : "Check";
-  const settleLabel = kind === "chat" ? `${settleVerb} thread` : `${settleVerb} workspace`;
-  const settleAccessibilityLabel = kind === "workspace" ? `${settleLabel}, ${chatCountText}` : settleLabel;
+  const settleLabel = !row ? settleVerb : kind === "chat" ? `${settleVerb} thread` : `${settleVerb} workspace`;
+  const settleCount = settle.chats === undefined ? undefined : formatChatCount(settle.chats);
   const scopeLabel = kind === "chat" ? `Workspace · ${workspaceDisplayName}` : "Workspace";
-  const labelCountTrail = item.labels.length > 0 ? String(item.labels.length) : undefined;
   const labelSuggestions = React.useMemo(
-    () => knownLabels.filter(label => !item.labels.includes(label)),
-    [knownLabels, item.labels],
+    () => row ? row.knownLabels.filter(label => !row.item.labels.includes(label)) : [],
+    [row?.knownLabels, row?.item.labels],
   );
+  // Archived workspaces leave the selection one at a time, so the dialog keeps what it showed at the start.
+  const archivingRef = React.useRef(target);
+  if (pendingAction !== "archive") archivingRef.current = target;
 
   const submitRename = () => {
     const trimmed = renameValue.trim();
-    if (!trimmed || busy) return;
-    void runAction("rename", () => paseo.workspaces.ref(workspace).setTitle(trimmed), { closeOnSuccess: true });
+    if (!trimmed || busy || !row) return;
+    void runAction("rename", () => paseo.workspaces.ref(row.workspace).setTitle(trimmed), { closeOnSuccess: true });
   };
 
   const submitAddLabel = () => {
     const trimmed = labelInput.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || !row) return;
     void runAction(
       "add-label",
-      () => paseo.workspaces.ref(workspace).setLabel(trimmed, { assigned: true }),
+      () => paseo.workspaces.ref(row.workspace).setLabel(trimmed, { assigned: true }),
       { onSuccess: () => setLabelInput("") },
     );
   };
 
   // The other rows close the desktop Snooze submenu when the pointer moves to them.
   const closeSubmenu = () => { if (!isSheet) setSnoozeStep(null); };
-  const snoozeChatCount = snooze.chats && formatChatCount(snooze.chats.snooze);
+  const snoozeChatCount = snooze.chats && (snooze.chats.total !== undefined && snooze.chats.snooze < snooze.chats.total
+    ? `${snooze.chats.snooze} of ${snooze.chats.total}` : formatChatCount(snooze.chats.snooze));
   const wakeChatCount = snooze.chats && formatChatCount(snooze.chats.wake);
   const divider = <View style={[isSheet ? s.sheetDivider : s.menuDivider, { backgroundColor: colors.border }]} />;
 
   const menuActions = <>
+    {!row && !isSheet && <Text numberOfLines={1} style={[s.menuSectionLabel, { color: colors.foregroundMuted }]}>{title}</Text>}
     <MenuRow
       icon={settleIcon}
       label={settleLabel}
-      accessibilityLabel={settleAccessibilityLabel}
-      trail={kind === "workspace" ? chatCountText : undefined}
+      accessibilityLabel={settleCount ? `${settleLabel}, ${settleCount}` : settleLabel}
+      trail={settleCount}
       disabled={settle.pending}
       sheet={isSheet}
       colors={colors}
@@ -529,7 +569,7 @@ export function WorkspaceMenu({
     </View>}
     <MenuRow
       icon={pin.pinned ? "PinOff" : "Pin"}
-      label={(pin.pinned ? "Unpin " : "Pin ") + kind}
+      label={(pin.pinned ? "Unpin" : "Pin") + (row ? " " + kind : "")}
       disabled={pin.pending}
       sheet={isSheet}
       colors={colors}
@@ -539,6 +579,18 @@ export function WorkspaceMenu({
         pin.run();
       }}
     />
+    {row && <MenuRow
+      icon="ListChecks"
+      label="Select"
+      sheet={isSheet}
+      colors={colors}
+      onHover={closeSubmenu}
+      onPress={() => {
+        dismissAll();
+        row.select();
+      }}
+    />}
+    {row && <>
     {divider}
     <Text numberOfLines={1} style={[isSheet ? s.sheetSectionLabel : s.menuSectionLabel, { color: colors.foregroundMuted }]}>
       {scopeLabel}
@@ -555,7 +607,7 @@ export function WorkspaceMenu({
     <MenuRow
       icon="Tags"
       label="Labels…"
-      trail={labelCountTrail}
+      trail={row.item.labels.length > 0 ? String(row.item.labels.length) : undefined}
       disabled={busy}
       sheet={isSheet}
       colors={colors}
@@ -569,12 +621,13 @@ export function WorkspaceMenu({
       sheet={isSheet}
       colors={colors}
       onHover={closeSubmenu}
-      onPress={() => void runAction("copy", () => copyText(item.directory), { closeOnSuccess: true })}
+      onPress={() => void runAction("copy", () => copyText(row.item.directory), { closeOnSuccess: true })}
     />
-    <View style={[isSheet ? s.sheetDivider : s.menuDivider, { backgroundColor: colors.border }]} />
+    </>}
+    {divider}
     <MenuRow
       icon="Archive"
-      label="Archive workspace…"
+      label={target.type === "row" || target.workspaces.length === 1 ? "Archive workspace…" : `Archive ${target.workspaces.length} workspaces…`}
       danger
       disabled={busy}
       sheet={isSheet}
@@ -602,7 +655,7 @@ export function WorkspaceMenu({
     <MenuRow icon="CalendarClock" label="Pick date and time…" sheet={isSheet} colors={colors} onPress={openSnoozePicker} />
   </>;
 
-  const snoozeSubtitle = `${workspaceDisplayName} · ${item.projectDisplayName}`;
+  const snoozeSubtitle = row ? `${workspaceDisplayName} · ${row.item.projectDisplayName}` : title;
   const pickPast = pick.getTime() <= now;
   const snoozePicker = <SnoozePicker value={pick} onChange={setPick} now={now} sheet={isSheet} colors={colors} />;
   const snoozeButton = <DialogButton
@@ -635,15 +688,15 @@ export function WorkspaceMenu({
       </DialogShell>;
     }
 
-    if (activeDialog === "rename") {
+    if (activeDialog === "rename" && row) {
       const canSave = !busy && renameValue.trim().length > 0;
       return <DialogShell
         icon="Pencil"
         title="Rename workspace"
         subtitle={<>
-          <ProjectIcon project={item.project} size={13} />
+          <ProjectIcon project={row.item.project} size={13} />
           <Text numberOfLines={1} style={[s.dialogSubtitleText, { color: colors.foregroundMuted }]}>
-            {`${item.projectDisplayName} · ${item.name}`}
+            {`${row.item.projectDisplayName} · ${row.item.name}`}
           </Text>
         </>}
         compact={compact}
@@ -692,13 +745,13 @@ export function WorkspaceMenu({
       </DialogShell>;
     }
 
-    if (activeDialog === "labels") {
+    if (activeDialog === "labels" && row) {
       const canAdd = !busy && labelInput.trim().length > 0;
       return <DialogShell
         icon="Tags"
         title="Workspace labels"
         subtitle={<Text numberOfLines={1} style={[s.dialogSubtitleText, { color: colors.foregroundMuted }]}>
-          {`${workspaceDisplayName} · ${item.projectDisplayName}`}
+          {`${workspaceDisplayName} · ${row.item.projectDisplayName}`}
         </Text>}
         compact={compact}
         colors={colors}
@@ -707,16 +760,16 @@ export function WorkspaceMenu({
           <DialogButton label="Done" variant="secondary" compact={compact} colors={colors} onPress={dismissAll} />
         </View>}
       >
-        {item.labels.length > 0 && <View style={s.fieldGroup}>
+        {row.item.labels.length > 0 && <View style={s.fieldGroup}>
           <Text style={[s.fieldLabel, { color: colors.foreground }]}>Assigned</Text>
           <View style={s.chipList}>
-            {item.labels.map(label => <LabelChip
+            {row.item.labels.map(label => <LabelChip
               key={label}
               label={label}
               compact={compact}
               disabled={busy}
               colors={colors}
-              onRemove={() => void runAction("remove-label", () => paseo.workspaces.ref(workspace).setLabel(label, { assigned: false }))}
+              onRemove={() => void runAction("remove-label", () => paseo.workspaces.ref(row.workspace).setLabel(label, { assigned: false }))}
             />)}
           </View>
         </View>}
@@ -771,7 +824,7 @@ export function WorkspaceMenu({
               compact={compact}
               disabled={busy}
               colors={colors}
-              onAdd={() => void runAction("suggest-label", () => paseo.workspaces.ref(workspace).setLabel(label, { assigned: true }))}
+              onAdd={() => void runAction("suggest-label", () => paseo.workspaces.ref(row.workspace).setLabel(label, { assigned: true }))}
             />)}
           </View>
         </View>}
@@ -781,45 +834,56 @@ export function WorkspaceMenu({
     }
 
     if (activeDialog === "archive") {
+      const archiving = archivingRef.current;
+      const workspaces = archiving.type === "row" ? [archiving.workspace] : archiving.workspaces;
+      const several = workspaces.length !== 1;
+      const archiveLabel = several ? `Archive ${workspaces.length} workspaces` : "Archive workspace";
       return <DialogShell
         icon="Archive"
         danger
-        title="Archive workspace?"
+        title={archiveLabel + "?"}
         compact={compact}
         colors={colors}
         onClose={dismissAll}
         footer={<View style={s.footerRow}>
           <DialogButton label="Cancel" variant="secondary" compact={compact} colors={colors} onPress={dismissAll} />
           <DialogButton
-            label="Archive workspace"
+            label={archiveLabel}
             variant="danger"
             compact={compact}
             disabled={busy}
             loading={pendingAction === "archive"}
             colors={colors}
-            onPress={() => void runAction("archive", () => paseo.workspaces.ref(workspace).archive(), { closeOnSuccess: true })}
+            onPress={() => void runAction("archive", () => target.type === "row" ? archiveWorkspace(paseo, target.workspace) : target.archive(), { closeOnSuccess: true })}
           />
         </View>}
       >
         <View style={[s.impactBox, { backgroundColor: colors.surface0, borderColor: colors.border }]}>
           <View style={s.impactRow}>
-            <Text style={[s.impactKey, { color: colors.foregroundMuted }]}>Workspace</Text>
-            <Text numberOfLines={1} style={[s.impactValue, { color: colors.foreground }]}>{workspaceDisplayName}</Text>
-          </View>
-          <View style={s.impactRow}>
-            <Text style={[s.impactKey, { color: colors.foregroundMuted }]}>Project</Text>
-            <View style={s.impactProjectValue}>
-              <ProjectIcon project={item.project} size={13} />
-              <Text numberOfLines={1} style={[s.impactValue, { color: colors.foreground }]}>{item.projectDisplayName}</Text>
+            <Text style={[s.impactKey, { color: colors.foregroundMuted }]}>{several ? "Workspaces" : "Workspace"}</Text>
+            <View style={s.impactNames}>
+              {workspaces.map(entry => <WorkspaceName key={entry.key} workspace={entry} color={colors.foreground} />)}
             </View>
           </View>
+          {archiving.type === "row" && <View style={s.impactRow}>
+            <Text style={[s.impactKey, { color: colors.foregroundMuted }]}>Project</Text>
+            <View style={s.impactProjectValue}>
+              <ProjectIcon project={archiving.item.project} size={13} />
+              <Text numberOfLines={1} style={[s.impactValue, { color: colors.foreground }]}>{archiving.item.projectDisplayName}</Text>
+            </View>
+          </View>}
           <View style={s.impactRow}>
             <Text style={[s.impactKey, { color: colors.foregroundMuted }]}>Affected chats</Text>
-            <Text style={[s.impactValue, { color: colors.statusWarning }]}>{chatCountText}</Text>
+            <Text style={[s.impactValue, { color: colors.statusWarning }]}>
+              {formatChatCount(archiving.chatCount)
+                + (archiving.type === "selection" && archiving.runningCount > 0 ? `, ${archiving.runningCount} running` : "")}
+            </Text>
           </View>
         </View>
         <Text style={[s.archiveBody, { color: colors.foregroundMuted }]}>
-          Removes this workspace and its chats from the sidebar. You can restore it from Paseo&apos;s archived workspaces.
+          {several
+            ? "Removes these workspaces and all of their chats from the sidebar. You can restore them from Paseo's archived workspaces."
+            : "Removes this workspace and its chats from the sidebar. You can restore it from Paseo's archived workspaces."}
         </Text>
         {!!error && <ErrorBanner message={error} colors={colors} />}
       </DialogShell>;
@@ -836,7 +900,7 @@ export function WorkspaceMenu({
 
   const dismissLabel = activeDialog !== null
     ? `Close ${activeDialog} dialog`
-    : `Close ${kind} menu`;
+    : row ? `Close ${kind} menu` : "Close selection menu";
 
   return <Modal transparent visible={isOpen} animationType="fade" onRequestClose={dismissAll}>
     <View style={backdropStyle}>
@@ -868,9 +932,11 @@ export function WorkspaceMenu({
               <Text numberOfLines={1} style={[s.sheetHeaderSub, { color: colors.foregroundMuted }]}>
                 {snoozeStep === "picker"
                   ? snoozeSubtitle
+                  : !row
+                  ? "Selected rows"
                   : kind === "chat"
-                  ? `${item.projectDisplayName} · ${workspaceDisplayName}`
-                  : `${item.projectDisplayName} · ${chatCountText}`}
+                  ? `${row.item.projectDisplayName} · ${workspaceDisplayName}`
+                  : `${row.item.projectDisplayName} · ${formatChatCount(row.chatCount)}`}
               </Text>
             </View>
             <ScrollView style={s.sheetScroll} bounces={false}>
@@ -1210,6 +1276,7 @@ const s = StyleSheet.create({
   impactRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
   impactKey: { fontSize: 12 },
   impactValue: { fontSize: 12, fontWeight: "500", flexShrink: 1, textAlign: "right" },
+  impactNames: { flexShrink: 1, gap: 2 },
   impactProjectValue: { flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1 },
   archiveBody: { fontSize: 12, lineHeight: 18 },
   errorBanner: {
