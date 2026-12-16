@@ -570,7 +570,8 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
   const compact = view.layout.compact;
   const working = state === "working";
   const snoozed = state === "snoozed";
-  const active = select.active ? select.checked || hover : selected || hover || menu.open;
+  const marked = select.active ? select.checked : selected;
+  const active = marked || hover || (!select.active && menu.open);
   const muted = (state === "settled" || snoozed) && !active;
   const attentionColor = state === "needsInput" ? colors.statusWarning
     : state === "failed" ? colors.statusDanger
@@ -586,9 +587,13 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
   const actionPending = unpinAction ? unpinAction.pending : snoozed ? snooze.pending : settle.pending;
   const actionHot = actionHover && !actionPending && shortcut === null;
   const actions = kind === "chat" ? "Chat actions" : "Workspace actions";
-  return <View ref={cardRef} style={[s.card, { backgroundColor: !attentionColor && active ? colors.surface2 : "transparent" }]}>
+  return <View ref={cardRef} style={s.card}>
     {attentionColor && <View pointerEvents="none"
-      style={[s.attentionTint, { backgroundColor: attentionColor, opacity: active ? 0.24 : 0.16 }]} />}
+      style={[s.rowFill, { backgroundColor: attentionColor, opacity: 0.16 }]} />}
+    {/* The fill uses the foreground color because surface2 can equal the sidebar background, as in the Light theme. */}
+    {active && <View pointerEvents="none"
+      style={[s.rowFill, { backgroundColor: colors.foreground, opacity: marked ? 0.11 : 0.05 }]} />}
+    {selected && !select.active && <View pointerEvents="none" style={[s.activeBar, { backgroundColor: colors.foreground }]} />}
     <Pressable accessibilityRole="button"
       accessibilityLabel={[title, select.checked && "Selected", item.projectDisplayName, pin.pinned && "Pinned", provider?.name, status, !working && !snoozed && age, pullRequest?.label, ...details]
         .filter(Boolean).join(", ")}
@@ -605,8 +610,7 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
       style={[s.rowBody, compact && s.rowBodyCompact, muted && s.settledMuted]}>
       <View style={s.line}>
         <View style={s.iconSlot}><StatusIcon state={state} colors={colors} /></View>
-        <Text numberOfLines={1} style={[s.rowTitle, s.grow, { color: colors.foreground,
-          fontWeight: selected || state === "needsInput" || state === "failed" || state === "done" ? "600" : "400" }]}>
+        <Text numberOfLines={1} style={[s.rowTitle, s.grow, { color: colors.foreground }]}>
           {title}
         </Text>
         {pullRequest && <PullRequestIcon state={pullRequest.state} colors={colors} />}
@@ -1488,7 +1492,8 @@ const s = StyleSheet.create({
   list: { paddingHorizontal: 6, paddingVertical: 4 },
   // Shift+click would also select the text between two rows, and react-native-web then drops the press.
   card: { userSelect: "none", flexDirection: "row", marginVertical: 1, borderRadius: 6 },
-  attentionTint: { ...StyleSheet.absoluteFillObject, borderRadius: 6 },
+  rowFill: { ...StyleSheet.absoluteFillObject, borderRadius: 6 },
+  activeBar: { position: "absolute", left: 0, top: 6, bottom: 6, width: 3, borderRadius: 2 },
   settledMuted: { opacity: 0.7 },
   rowBody: { flex: 1, minWidth: 0, gap: 2, paddingLeft: 8, paddingRight: 8, paddingVertical: 6 },
   rowBodyCompact: { paddingVertical: 10 },
@@ -1496,7 +1501,8 @@ const s = StyleSheet.create({
   metaLine: { minHeight: 18 },
   // The status icon and the project icon share this column, so the title and project name start together.
   iconSlot: { width: 14, height: 14, alignItems: "center", justifyContent: "center" },
-  rowTitle: { fontSize: 14, lineHeight: 20 },
+  // One weight for every state, so the title does not shift when the row opens or its status changes.
+  rowTitle: { fontSize: 14, lineHeight: 20, fontWeight: "500" },
   time: { fontVariant: ["tabular-nums"] },
   workingTime: { minWidth: 24, textAlign: "right" },
   segment: { flexDirection: "row", borderRadius: 7, borderWidth: StyleSheet.hairlineWidth, padding: 2 },
