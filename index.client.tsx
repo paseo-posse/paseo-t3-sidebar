@@ -536,7 +536,8 @@ type RowSettle = { settled: boolean; pending: boolean; run: () => void };
 // The row that Chats and Workspaces share. The settle button fills the end of the row, after a divider.
 //   [status]  title                     [PR] | [settle]
 //   [project] project name   [provider] [time] |
-// Only chat rows have a provider. details adds row-specific facts to the accessibility label. On a snoozed row, the time is the wake time and the end button wakes the row.
+// Only chat rows have a provider. details adds row-specific facts to the accessibility label. On a snoozed row, the
+// time is the wake time and the end button wakes the row.
 function SidebarRow({ kind, workspace, item, state, title, selected, age, provider, pullRequest, chatCount, knownLabels, details = [],
   onPress, settle, snooze, pin, view }: {
   kind: "chat" | "workspace"; workspace: WorkspaceRef; item: PluginWorkspaceSnapshot; state: ChatState;
@@ -563,7 +564,8 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
   }[state];
   // A pinned row shows the pin in place of the settle button, so a click unpins the row and cannot settle it. The
   // context menu still settles it. On Snoozed and Settled rows, the button wakes or restores the row, also when pinned.
-  const unpinAction = pin.pinned && !settle.settled && !snoozed ? pin : undefined;
+  // The pin stays while its change is pending, so the second click of a double-click cannot settle the row.
+  const unpinAction = (pin.pinned || pin.pending) && !settle.settled && !snoozed ? pin : undefined;
   const actionPending = unpinAction ? unpinAction.pending : snoozed ? snooze.pending : settle.pending;
   const actionHot = actionHover && !actionPending;
   const actions = kind === "chat" ? "Chat actions" : "Workspace actions";
