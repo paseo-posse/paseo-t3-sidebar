@@ -340,8 +340,7 @@ export type MenuTarget = {
   workspaces: readonly WorkspaceRef[];
   chatCount: number;
   runningCount: number;
-  // Rejects with a message when the host does not archive a workspace.
-  archive: () => Promise<void>;
+  archive: () => void;
 };
 
 export type RowMenuProps = {
@@ -496,9 +495,6 @@ export function RowMenu({
     () => row ? row.knownLabels.filter(label => !row.item.labels.includes(label)) : [],
     [row?.knownLabels, row?.item.labels],
   );
-  // Archived workspaces leave the selection one at a time, so the dialog keeps what it showed at the start.
-  const archivingRef = React.useRef(target);
-  if (pendingAction !== "archive") archivingRef.current = target;
 
   const submitRename = () => {
     const trimmed = renameValue.trim();
@@ -834,8 +830,7 @@ export function RowMenu({
     }
 
     if (activeDialog === "archive") {
-      const archiving = archivingRef.current;
-      const workspaces = archiving.type === "row" ? [archiving.workspace] : archiving.workspaces;
+      const workspaces = target.type === "row" ? [target.workspace] : target.workspaces;
       const several = workspaces.length !== 1;
       const archiveLabel = several ? `Archive ${workspaces.length} workspaces` : "Archive workspace";
       return <DialogShell
@@ -854,7 +849,14 @@ export function RowMenu({
             disabled={busy}
             loading={pendingAction === "archive"}
             colors={colors}
-            onPress={() => void runAction("archive", () => target.type === "row" ? archiveWorkspace(paseo, target.workspace) : target.archive(), { closeOnSuccess: true })}
+            onPress={() => {
+              if (target.type === "row") {
+                void runAction("archive", () => archiveWorkspace(paseo, target.workspace), { closeOnSuccess: true });
+                return;
+              }
+              dismissAll();
+              target.archive();
+            }}
           />
         </View>}
       >
@@ -865,18 +867,18 @@ export function RowMenu({
               {workspaces.map(entry => <WorkspaceName key={entry.key} workspace={entry} color={colors.foreground} />)}
             </View>
           </View>
-          {archiving.type === "row" && <View style={s.impactRow}>
+          {target.type === "row" && <View style={s.impactRow}>
             <Text style={[s.impactKey, { color: colors.foregroundMuted }]}>Project</Text>
             <View style={s.impactProjectValue}>
-              <ProjectIcon project={archiving.item.project} size={13} />
-              <Text numberOfLines={1} style={[s.impactValue, { color: colors.foreground }]}>{archiving.item.projectDisplayName}</Text>
+              <ProjectIcon project={target.item.project} size={13} />
+              <Text numberOfLines={1} style={[s.impactValue, { color: colors.foreground }]}>{target.item.projectDisplayName}</Text>
             </View>
           </View>}
           <View style={s.impactRow}>
             <Text style={[s.impactKey, { color: colors.foregroundMuted }]}>Affected chats</Text>
             <Text style={[s.impactValue, { color: colors.statusWarning }]}>
-              {formatChatCount(archiving.chatCount)
-                + (archiving.type === "selection" && archiving.runningCount > 0 ? `, ${archiving.runningCount} running` : "")}
+              {formatChatCount(target.chatCount)
+                + (target.type === "selection" && target.runningCount > 0 ? `, ${target.runningCount} running` : "")}
             </Text>
           </View>
         </View>

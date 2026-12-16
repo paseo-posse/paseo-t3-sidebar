@@ -505,13 +505,13 @@ function PullRequestIcon({ state, colors }: { state: PullRequestState; colors: C
 
 type FindPullRequest = ReturnType<typeof useWorkspacePullRequests>;
 
-// pendingSnooze is undefined when no snooze write is pending, and null when a pending write wakes the chat.
 // The selection state of one row. While rows are selected, a press changes the selection and does not open the row.
 // showMenu opens the menu of the selection, and is null on a row that is not selected.
 type RowSelect = { active: boolean; checked: boolean; press: (range: boolean) => void; showMenu: MenuState["show"] | null };
 // A write of a bulk action. row is the key of the row that it changes.
 type BulkTask = { row: string; run: () => Promise<unknown> };
 
+// pendingSnooze is undefined when no snooze write is pending, and null when a pending write wakes the chat.
 function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin, now, hasPendingPermissions, findPullRequest, chatCountByWorkspace, knownLabels, change, snooze, pinChat, select, view }: {
   reference: AgentRef; shelf: Shelf; pendingSettled: boolean | undefined; pendingSnooze: string | null | undefined;
   pendingPin: boolean | undefined; now: number;
@@ -581,18 +581,15 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
   return <View ref={cardRef} style={[s.card, { backgroundColor: !attentionColor && active ? colors.surface2 : "transparent" }]}>
     {attentionColor && <View pointerEvents="none"
       style={[s.attentionTint, { backgroundColor: attentionColor, opacity: active ? 0.24 : 0.16 }]} />}
-    <Pressable accessibilityRole={select.active ? "checkbox" : "button"}
-      accessibilityLabel={[title, item.projectDisplayName, pin.pinned && "Pinned", provider?.name, status, !working && !snoozed && age, pullRequest?.label, ...details]
+    <Pressable accessibilityRole="button"
+      accessibilityLabel={[title, select.checked && "Selected", item.projectDisplayName, pin.pinned && "Pinned", provider?.name, status, !working && !snoozed && age, pullRequest?.label, ...details]
         .filter(Boolean).join(", ")}
-      // react-native-web does not read checked from accessibilityState.
-      aria-checked={select.active ? select.checked : undefined} accessibilityState={select.active ? undefined : { selected }}
+      accessibilityState={{ selected: select.active ? select.checked : selected }}
       onPress={event => {
         const shift = isShiftPress(event);
         if (select.active || shift) select.press(shift);
         else onPress();
       }}
-      // Shift+click also extends the text selection of the page, which would end the press.
-      onPressIn={event => { if (isShiftPress(event)) event.preventDefault(); }}
       onLongPress={menu.openNative}
       accessibilityActions={Platform.OS === "web" ? undefined : [{ name: actions, label: actions }]}
       onAccessibilityAction={event => { if (event.nativeEvent.actionName === actions) menu.openNative(); }}
@@ -621,7 +618,6 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
     {select.active ? <Pressable accessibilityRole="button" accessibilityLabel={(select.checked ? "Deselect " : "Select ") + title}
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
       onPress={event => select.press(isShiftPress(event))}
-      onPressIn={event => { if (isShiftPress(event)) event.preventDefault(); }}
       style={[s.action, compact && s.actionCompact, { borderLeftColor: colors.border }]}>
       <Icon name={select.checked ? "SquareCheck" : "Square"} size={16}
         color={select.checked ? colors.foreground : colors.foregroundMuted} />
@@ -779,6 +775,8 @@ function Inbox(view: Props) {
   const headerRef = React.useRef<View>(null);
   const exitSelection = React.useCallback(() => setSelection(null), []);
   React.useEffect(() => attachEscapeKey(selection !== null, exitSelection), [selection !== null]);
+  const modeRef = React.useRef(mode);
+  modeRef.current = mode;
   const activeWorkspaceRef = React.useRef(view.active.workspace);
   activeWorkspaceRef.current = view.active.workspace;
   const { pending, write: writeSettled } = useStoredValue(storedSettled);
@@ -1145,25 +1143,20 @@ function Inbox(view: Props) {
     where: agent => isRunning(agent) && selectedWorkspaceKeys.has(agent.workspace.key) && workspaceByAgent.has(agent.ref.key),
   }).length;
 
-  // Runs all writes. When some fail, it selects their rows again and returns a message with the first reason.
-  const runBulk = async (verb: string, unit: string, tasks: readonly BulkTask[]) => {
-    const results = await Promise.allSettled(tasks.map(task => task.run()));
-    const failures = results.flatMap((result, index) =>
-      result.status === "rejected" ? [{ row: tasks[index].row, cause: result.reason as unknown }] : []);
-    if (failures.length === 0) return null;
-    setSelection(selectRows(failures.map(failure => failure.row)));
-    const { cause } = failures[0];
-    return `Could not ${verb} ${failures.length} of ${tasks.length} ${unit}. ` + (cause instanceof Error ? cause.message : String(cause));
-  };
-
-  // Ends the selection at once, like the row actions, and reports failures in the sidebar. Resolves to true when all
-  // writes were stored.
+  // Ends the selection at once, like the row actions, and then runs all writes. When some fail, it shows the first
+  // reason and selects their rows again, unless the user started another selection or changed the mode meanwhile.
+  // Resolves to true when all writes were stored.
   const runSelected = async (verb: string, unit: string, tasks: readonly BulkTask[]) => {
     exitSelection();
     setError("");
-    const message = await runBulk(verb, unit, tasks);
-    if (message !== null) setError(message);
-    return message === null;
+    const results = await Promise.allSettled(tasks.map(task => task.run()));
+    const failures = results.flatMap((result, index) =>
+      result.status === "rejected" ? [{ row: tasks[index].row, cause: result.reason as unknown }] : []);
+    if (failures.length === 0) return true;
+    if (modeRef.current === mode) setSelection(previous => previous ?? selectRows(failures.map(failure => failure.row)));
+    const { cause } = failures[0];
+    setError(`Could not ${verb} ${failures.length} of ${tasks.length} ${unit}. ` + (cause instanceof Error ? cause.message : String(cause)));
+    return false;
   };
 
   // Like one row: settle the chats that are not settled, or restore them all when every chat is settled.
@@ -1196,16 +1189,11 @@ function Inbox(view: Props) {
       .filter(chat => chat.pinned === allPinned)
       .map(chat => ({ row: chat.row, run: () => storePinned(chat.reference, !allPinned) })));
 
-  // The confirmation dialog stays open while the host archives, and it shows the failures.
-  const archiveSelected = async () => {
-    const message = await runBulk("archive", "workspaces", selectedWorkspaces.map(workspace => ({
-      // In Chats mode a failed workspace selects one of its chats again.
-      row: selectedChats.find(chat => workspaceByAgent.get(chat.reference.key) === workspace.key)?.row ?? workspace.key,
-      run: () => archiveWorkspace(paseo, workspace),
-    })));
-    if (message !== null) throw new Error(message);
-    exitSelection();
-  };
+  const archiveSelected = () => runSelected("archive", "workspaces", selectedWorkspaces.map(workspace => ({
+    // In Chats mode a failed workspace selects one of its chats again.
+    row: selectedChats.find(chat => workspaceByAgent.get(chat.reference.key) === workspace.key)?.row ?? workspace.key,
+    run: () => archiveWorkspace(paseo, workspace),
+  })));
 
   const selectedCount = selection?.keys.size ?? 0;
   const selectedUnit = mode === "workspaces" ? "workspace" : "chat";
@@ -1364,11 +1352,14 @@ function Inbox(view: Props) {
     {selection && <RowMenu key={selectionMenu.key} menu={selectionMenu} kind={selectedUnit} view={view}
       title={selectedCount + " " + selectedUnit + (selectedCount === 1 ? "" : "s")}
       target={{
-        type: "selection", workspaces: selectedWorkspaces, runningCount: runningInSelectedWorkspaces, archive: archiveSelected,
+        type: "selection", workspaces: selectedWorkspaces, runningCount: runningInSelectedWorkspaces,
+        archive: () => void archiveSelected(),
         chatCount: selectedWorkspaces.reduce((count, workspace) => count + (chatCountByWorkspace.get(workspace.key) ?? 0), 0),
       }}
       settle={selectionSettle} snooze={selectionSnooze}
-      pin={{ pinned: allPinned, pending: false, run: () => void pinSelected() }} />}
+      pin={{
+        pinned: allPinned, pending: selectedChats.some(chat => pendingPin.has(chat.reference.key)), run: () => void pinSelected(),
+      }} />}
     <Modal transparent visible={picker} animationType="fade" onRequestClose={closePicker}>
       <View style={s.menuBackdrop}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close project filter" onPress={closePicker} style={s.menuDismiss} />
@@ -1476,7 +1467,8 @@ const s = StyleSheet.create({
   popoverRowCompact: { minHeight: 44 },
   projectLabel: { flex: 1, fontSize: 13, fontWeight: "500" },
   list: { paddingHorizontal: 6, paddingVertical: 4 },
-  card: { flexDirection: "row", marginVertical: 1, borderRadius: 6 },
+  // Shift+click would also select the text between two rows, and react-native-web then drops the press.
+  card: { userSelect: "none", flexDirection: "row", marginVertical: 1, borderRadius: 6 },
   attentionTint: { ...StyleSheet.absoluteFillObject, borderRadius: 6 },
   settledMuted: { opacity: 0.7 },
   rowBody: { flex: 1, minWidth: 0, gap: 2, paddingLeft: 8, paddingRight: 8, paddingVertical: 6 },
