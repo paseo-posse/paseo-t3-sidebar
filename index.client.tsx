@@ -45,17 +45,20 @@ type Snooze = (reference: AgentRef, until: Date | null, title: string | null) =>
 // A chat's state, most urgent first. The Chats shelves and the Workspaces rows both use it.
 // A workspace row shows the most urgent state of its chats. So it is snoozed only when each of its chats is snoozed
 // or settled, and settled only when all of its chats are.
-const chatStates = ["needsInput", "failed", "working", "done", "idle", "snoozed", "settled"] as const;
+// A waiting chat has ended its turn, and waits for other agents to report back.
+const chatStates = ["needsInput", "failed", "working", "waiting", "done", "idle", "snoozed", "settled"] as const;
 type ChatState = typeof chatStates[number];
 // snoozable is false for a settled or running chat. snoozedUntil is the stored wake time, also after it passed.
-type WorkspaceChat = { reference: AgentRef; state: ChatState; settled: boolean; snoozable: boolean; snoozedUntil: number | null };
+type WorkspaceChat = {
+  reference: AgentRef; state: ChatState; settled: boolean; snoozable: boolean; snoozedUntil: number | null; awaitedAgents: number;
+};
 // target is the agent that a press on the row opens. See targetOf in Inbox.
 type WorkspaceRow = { reference: WorkspaceRef; state: ChatState; chats: WorkspaceChat[]; target: AgentRef };
 
 function shelfOf(state: ChatState): Shelf {
   if (state === "settled") return "settled";
   if (state === "snoozed") return "snoozed";
-  if (state === "working") return "working";
+  if (state === "working" || state === "waiting") return "working";
   return "inbox";
 }
 
@@ -245,40 +248,59 @@ function useHostFeed<Entry, Value>(
   return values;
 }
 
-function agentHasPendingPermissions(agent: AgentEntry["agent"]) {
-  return !agent.archivedAt && agent.pendingPermissions.length > 0;
+// What the plugin snapshot of a chat omits. awaitedAgents is the number of agents that the chat waits for.
+type ChatActivity = { pendingPermissions: boolean; awaitedAgents: number };
+const noActivity: ChatActivity = { pendingPermissions: false, awaitedAgents: 0 };
+
+// waitingOn is the running background work plus the awaited agents. Only the agents count here: background work
+// includes shells such as a dev server, which can run all day. A host that does not send waitingOn counts no agents.
+function chatActivityOf(agent: AgentEntry["agent"]): ChatActivity {
+  if (agent.archivedAt) return noActivity;
+  const backgroundWork = agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0;
+  return {
+    pendingPermissions: agent.pendingPermissions.length > 0,
+    awaitedAgents: Math.max(0, (agent.waitingOn ?? 0) - backgroundWork),
+  };
+}
+
+function hasActivity(activity: ChatActivity) {
+  return activity.pendingPermissions || activity.awaitedAgents > 0;
 }
 
 // Paseo's daemon tracks tool/command approval prompts in agent.pendingPermissions without setting
-// agent.attentionReason to "permission", and PluginAgentSnapshot omits pendingPermissions.
-// The feed holds the ids of each host's active agents that have pending permissions.
-const pendingPermissionFeed: HostFeed<AgentEntry, ReadonlySet<string>> = {
+// agent.attentionReason to "permission", and PluginAgentSnapshot omits pendingPermissions and waitingOn.
+// The feed maps the id of each host's active agents to their activity. It omits agents that have none.
+const chatActivityFeed: HostFeed<AgentEntry, ReadonlyMap<string, ChatActivity>> = {
   open: client => client.agents.list({
     subscribe: {},
     scope: "active",
     sort: [{ key: "status_priority", direction: "asc" }],
     page: { limit: 200 },
   }),
-  empty: new Set(),
-  read: entries => new Set(entries.filter(entry => agentHasPendingPermissions(entry.agent)).map(entry => entry.agent.id)),
+  empty: new Map(),
+  read: entries => new Map(entries.map(entry => [entry.agent.id, chatActivityOf(entry.agent)] as const)
+    .filter(([, activity]) => hasActivity(activity))),
   apply: (current, message) => {
     if (message.type !== "agent_update") return current;
     const update = message.payload;
     const agentId = update.kind === "remove" ? update.agentId : update.agent.id;
-    const pending = update.kind !== "remove" && agentHasPendingPermissions(update.agent);
-    if (pending === current.has(agentId)) return current;
-    const next = new Set(current);
-    if (pending) next.add(agentId);
+    const activity = update.kind === "remove" ? noActivity : chatActivityOf(update.agent);
+    const previous = current.get(agentId) ?? noActivity;
+    if (activity.pendingPermissions === previous.pendingPermissions && activity.awaitedAgents === previous.awaitedAgents) {
+      return current;
+    }
+    const next = new Map(current);
+    if (hasActivity(activity)) next.set(agentId, activity);
     else next.delete(agentId);
     return next;
   },
 };
 
-function usePendingPermissions(hosts: readonly PluginHostSummary[]) {
-  const pendingByHost = useHostFeed(hosts, pendingPermissionFeed);
+function useChatActivity(hosts: readonly PluginHostSummary[]) {
+  const activityByHost = useHostFeed(hosts, chatActivityFeed);
   return React.useCallback(
-    (hostId: string, agentId: string) => pendingByHost.get(hostId)?.has(agentId) ?? false,
-    [pendingByHost],
+    (agent: Pick<AgentRef, "hostId" | "id">) => activityByHost.get(agent.hostId)?.get(agent.id) ?? noActivity,
+    [activityByHost],
   );
 }
 
@@ -366,10 +388,11 @@ function isWaitingForInput(
 }
 
 // A chat's state when it is not on the Settled shelf. Inbox sorts by it, and ThreadRow shows it.
-function activeChatState(agent: PluginAgentSnapshot, hasPendingPermissions: boolean): Exclude<ChatState, "settled"> {
-  if (isWaitingForInput(agent, hasPendingPermissions)) return "needsInput";
+function activeChatState(agent: PluginAgentSnapshot, activity: ChatActivity): Exclude<ChatState, "settled"> {
+  if (isWaitingForInput(agent, activity.pendingPermissions)) return "needsInput";
   if (agent.status === "error" || agent.attentionReason === "error") return "failed";
   if (agent.status === "running" || agent.status === "initializing") return "working";
+  if (activity.awaitedAgents > 0) return "waiting";
   if (agent.status === "idle" && agent.attentionReason === "finished") return "done";
   return "idle";
 }
@@ -474,8 +497,10 @@ function WorkingTime({ since }: { since: string | null }) {
   const seconds = Math.max(0, Math.floor((now - (Number.isFinite(start) ? start : mounted)) / 1000));
   const duration = seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m"
     : Math.floor(seconds / 3600) + "h";
-  return <Text style={[s.small, s.time, s.workingTime, { color: "#469fff", fontWeight: "600" }]}>{duration}</Text>;
+  return <Text style={[s.small, s.time, s.workingTime, { color: workingColor, fontWeight: "600" }]}>{duration}</Text>;
 }
+
+const workingColor = "#469fff";
 
 const statusIcons = {
   needsInput: ["CircleHelp", "statusWarning"],
@@ -484,10 +509,11 @@ const statusIcons = {
   idle: ["CircleCheck", "foregroundMuted"],
   snoozed: ["CirclePause", "foregroundMuted"],
   settled: ["CircleCheck", "foregroundMuted"],
-} as const satisfies Record<Exclude<ChatState, "working">, readonly [string, keyof Colors]>;
+} as const satisfies Record<Exclude<ChatState, "working" | "waiting">, readonly [string, keyof Colors]>;
 
 function StatusIcon({ state, colors }: { state: ChatState; colors: Colors }) {
-  if (state === "working") return <ActivityIndicator size={13} color="#469fff" />;
+  if (state === "working") return <ActivityIndicator size={13} color={workingColor} />;
+  if (state === "waiting") return <Icon name="Hourglass" size={14} color={workingColor} />;
   const [name, color] = statusIcons[state];
   return <Icon name={name} size={14} color={colors[color]} />;
 }
@@ -519,10 +545,10 @@ type RowSelect = { active: boolean; checked: boolean; press: (range: boolean) =>
 type BulkTask = { row: string; run: () => Promise<unknown> };
 
 // pendingSnooze is undefined when no snooze write is pending, and null when a pending write wakes the chat.
-function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin, now, hasPendingPermissions, findPullRequest, chatCountByWorkspace, knownLabels, change, snooze, pinChat, select, shortcut, view }: {
+function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin, now, activity, findPullRequest, chatCountByWorkspace, knownLabels, change, snooze, pinChat, select, shortcut, view }: {
   reference: AgentRef; shelf: Shelf; pendingSettled: boolean | undefined; pendingSnooze: string | null | undefined;
   pendingPin: boolean | undefined; now: number;
-  hasPendingPermissions: boolean; findPullRequest: FindPullRequest;
+  activity: ChatActivity; findPullRequest: FindPullRequest;
   chatCountByWorkspace: ReadonlyMap<string, number>; knownLabels: readonly string[];
   change: Change; snooze: Snooze; pinChat: PinChat; select: RowSelect; shortcut: number | null; view: Props;
 }) {
@@ -535,7 +561,7 @@ function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin
   const pinned = pendingPin ?? storedPinned(agent);
   const title = agent.title || "Untitled thread";
   return <ThreadCard reference={reference} workspace={agent.workspace}
-    state={shelf === "settled" || shelf === "snoozed" ? shelf : activeChatState(agent, hasPendingPermissions)}
+    state={shelf === "settled" || shelf === "snoozed" ? shelf : activeChatState(agent, activity)} awaitedAgents={activity.awaitedAgents}
     pending={pendingSettled !== undefined} settledFlag={settledFlag} change={change} select={select} shortcut={shortcut} view={view} snooze={{
       until: wakeTime !== null && wakeTime > now ? wakeTime : null,
       // Work ends a snooze at once, so Snooze is not offered for a running chat.
@@ -544,7 +570,7 @@ function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin
       run: until => void snooze(reference, until, title),
     }}
     pin={{ pinned, pending: pendingPin !== undefined, run: () => void pinChat(reference, !pinned, title) }}
-    title={title} provider={agent.provider} activity={agent.lastActivityAt}
+    title={title} provider={agent.provider} lastActivityAt={agent.lastActivityAt}
     chatCount={chatCountByWorkspace.get(agent.workspace.key) ?? 1} knownLabels={knownLabels}
     pullRequest={findPullRequest(agent.workspace.hostId, agent.workspace.id)} />;
 }
@@ -555,9 +581,9 @@ function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin
 // Only chat rows have a provider. details adds row-specific facts to the accessibility label. On a snoozed row, the
 // time is the wake time and the end button wakes the row. While rows are selected, a check box replaces the end button.
 // shortcut is the row number to show in the end button while Cmd is held, or null.
-function SidebarRow({ kind, workspace, item, state, title, selected, age, provider, pullRequest, chatCount, knownLabels, details = [],
+function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, selected, age, provider, pullRequest, chatCount, knownLabels, details = [],
   onPress, settle, snooze, pin, select, shortcut, view }: {
-  kind: "chat" | "workspace"; workspace: WorkspaceRef; item: PluginWorkspaceSnapshot; state: ChatState;
+  kind: "chat" | "workspace"; workspace: WorkspaceRef; item: PluginWorkspaceSnapshot; state: ChatState; awaitedAgents: number;
   title: string; selected: boolean; age: string; provider?: { name: string; hostId: string };
   pullRequest: WorkspacePullRequest | null; chatCount: number; knownLabels: readonly string[]; details?: (string | null)[];
   onPress: () => void; settle: MenuSettle; snooze: MenuSnooze; pin: MenuPin; select: RowSelect; shortcut: number | null; view: Props;
@@ -578,7 +604,7 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
     : null;
   const status = {
     settled: "Settled", snoozed: "Snoozed until " + age, needsInput: "Needs input", failed: "Failed", working: "Working",
-    done: "Done", idle: "Idle",
+    waiting: "Waiting for " + (awaitedAgents === 1 ? "1 agent" : awaitedAgents + " agents"), done: "Done", idle: "Idle",
   }[state];
   // A pinned row shows the pin in place of the settle button, so a click unpins the row and cannot settle it. The
   // context menu still settles it. On Snoozed and Settled rows, the button wakes or restores the row, also when pinned.
@@ -649,16 +675,16 @@ function SidebarRow({ kind, workspace, item, state, title, selected, age, provid
   </View>;
 }
 
-function ThreadCard({ reference, workspace, state, pending, settledFlag, change, snooze, pin, select, shortcut, view, title, provider, activity, chatCount, knownLabels, pullRequest }: {
-  reference: AgentRef; workspace: WorkspaceRef; state: ChatState; pending: boolean; settledFlag: boolean;
-  change: Change; snooze: MenuSnooze; pin: MenuPin; select: RowSelect; shortcut: number | null; view: Props; title: string; provider: string; activity: string; chatCount: number;
+function ThreadCard({ reference, workspace, state, awaitedAgents, pending, settledFlag, change, snooze, pin, select, shortcut, view, title, provider, lastActivityAt, chatCount, knownLabels, pullRequest }: {
+  reference: AgentRef; workspace: WorkspaceRef; state: ChatState; awaitedAgents: number; pending: boolean; settledFlag: boolean;
+  change: Change; snooze: MenuSnooze; pin: MenuPin; select: RowSelect; shortcut: number | null; view: Props; title: string; provider: string; lastActivityAt: string; chatCount: number;
   knownLabels: readonly string[]; pullRequest: WorkspacePullRequest | null;
 }) {
   const item = useWorkspace(workspace);
   if (!item) return null;
-  return <SidebarRow kind="chat" workspace={workspace} item={item} state={state} title={title}
+  return <SidebarRow kind="chat" workspace={workspace} item={item} state={state} awaitedAgents={awaitedAgents} title={title}
     selected={view.active.agent?.key === reference.key}
-    age={state === "snoozed" && snooze.until !== null ? formatWakeTime(snooze.until) : formatAge(activity)}
+    age={state === "snoozed" && snooze.until !== null ? formatWakeTime(snooze.until) : formatAge(lastActivityAt)}
     provider={{ name: provider, hostId: reference.hostId }} pullRequest={pullRequest}
     chatCount={chatCount} knownLabels={knownLabels}
     onPress={() => view.navigation.openAgent(reference)} view={view} snooze={snooze} pin={pin} select={select} shortcut={shortcut} settle={{
@@ -702,6 +728,7 @@ function WorkspaceCard({ row, pending, snoozePending, now, pullRequest, chatCoun
   const wakeTime = snoozedChats.length > 0 ? Math.min(...snoozedChats.map(chat => chat.snoozedUntil ?? Infinity)) : null;
   const snoozableCount = row.chats.filter(chat => chat.snoozable).length;
   return <SidebarRow kind="workspace" workspace={row.reference} item={item} state={row.state} title={title}
+    awaitedAgents={row.chats.reduce((total, chat) => total + chat.awaitedAgents, 0)}
     selected={selected}
     age={row.state === "snoozed" && wakeTime !== null ? formatWakeTime(wakeTime)
       : formatAge(item.statusEnteredAt ?? item.lastPromptAt ?? item.createdAt)}
@@ -766,7 +793,7 @@ function Inbox(view: Props) {
   React.useEffect(installPopoverStyles, []);
   const paseo = usePaseo();
   const hosts = useHosts();
-  const hasPendingPermissions = usePendingPermissions(hosts);
+  const activityOf = useChatActivity(hosts);
   const findPullRequest = useWorkspacePullRequests(hosts);
   const [mode, setMode] = React.useState<Mode>(loadSidebarMode);
   const [scope, setScope] = React.useState<{ key: string; name: string } | null>(null);
@@ -847,7 +874,7 @@ function Inbox(view: Props) {
     pendingSnooze.has(agent.ref.key) ? pendingSnooze.get(agent.ref.key) : storedSnooze(agent),
   );
   const needsInput = (agent: PluginAgentSnapshot) =>
-    isWaitingForInput(agent, hasPendingPermissions(agent.hostId, agent.id));
+    isWaitingForInput(agent, activityOf(agent).pendingPermissions);
   const hasAlert = (agent: PluginAgentSnapshot) =>
     needsInput(agent) || (agent.requiresAttention && agent.attentionReason === "error");
   // A chat that needs input or has an unread error stays out of the collapsed Settled shelf, so a settled chat
@@ -858,8 +885,26 @@ function Inbox(view: Props) {
   // the snooze: the chat shows in Working at once, and the effect below clears its wake time.
   const onSnoozedShelf = (agent: PluginAgentSnapshot) =>
     (wakeTime(agent) ?? 0) > now && !isWorking(agent) && !hasAlert(agent);
-  const chatState = (agent: PluginAgentSnapshot): ChatState => onSettledShelf(agent) ? "settled"
-    : onSnoozedShelf(agent) ? "snoozed" : activeChatState(agent, hasPendingPermissions(agent.hostId, agent.id));
+  // Paseo reports a workspace as running also while only a provider's own subagent works, for example a Claude review
+  // after the main turn ended. No chat runs then, so these are the running workspaces without a running chat. A
+  // background shell or a workspace script, such as a dev server, does not make a workspace running.
+  const runningWorkspaces = useWorkspaces({ where: item => !item.background && item.status === "running" });
+  const runningChatGroups = useAgents({
+    where: agent => !agent.background && isRunning(agent),
+    groupBy: agent => agent.workspace.key,
+  });
+  const subagentWorkspaces = React.useMemo(() => {
+    const withRunningChat = new Set(runningChatGroups.map(group => group.key));
+    return new Set(runningWorkspaces.map(item => item.key).filter(key => !withRunningChat.has(key)));
+  }, [runningWorkspaces, runningChatGroups]);
+  const chatState = (agent: PluginAgentSnapshot): ChatState => {
+    if (onSettledShelf(agent)) return "settled";
+    const state = activeChatState(agent, activityOf(agent));
+    // The status does not tell which chat owns the subagent, so only workspace rows use it.
+    if (mode === "workspaces" && state !== "needsInput" && state !== "failed"
+      && subagentWorkspaces.has(agent.workspace.key)) return "working";
+    return onSnoozedShelf(agent) ? "snoozed" : state;
+  };
   // The later of the last activity and a passed wake time, so a chat that wakes goes to the top of the Inbox.
   const inboxTime = (agent: PluginAgentSnapshot) => {
     const activity = Date.parse(agent.lastActivityAt);
@@ -933,14 +978,14 @@ function Inbox(view: Props) {
     },
     groupBy: shelfOfChat,
   });
-  // useAgents returns refs, so the group key carries each chat's state, its settle flag, whether it runs, and its
-  // wake time.
+  // useAgents returns refs, so the group key carries each chat's state, its settle flag, whether it runs, its wake
+  // time, and the number of agents that it waits for.
   const chatStateGroups = useAgents({
     // Chats mode does not use these groups, so skip the work there.
     where: agent => mode === "workspaces" && onShelves(agent),
     groupBy: agent => [
       chatState(agent), Number(isSettled(agent)), Number(isRunning(agent)),
-      wakeTime(agent) ?? "",
+      wakeTime(agent) ?? "", activityOf(agent).awaitedAgents,
     ].join("\u0000"),
   });
   // Shelf chats ordered by workspace, then last activity (most recent first), so each workspace row can open
@@ -963,12 +1008,13 @@ function Inbox(view: Props) {
     }
     const chatInfo = new Map<string, Omit<WorkspaceChat, "reference">>();
     for (const group of chatStateGroups) {
-      const [stateText, settledText, runningText, wakeText] = group.key.split("\u0000");
+      const [stateText, settledText, runningText, wakeText, awaitedText] = group.key.split("\u0000");
       const state = chatStates.find(entry => entry === stateText);
       if (!state) continue;
       const settled = settledText === "1";
       const info = {
         state, settled, snoozable: !settled && runningText !== "1", snoozedUntil: wakeText ? Number(wakeText) : null,
+        awaitedAgents: Number(awaitedText),
       };
       for (const chat of group.items) chatInfo.set(chat.key, info);
     }
@@ -1195,8 +1241,9 @@ function Inbox(view: Props) {
     if (project) view.navigation.openProject(project);
   };
 
-  // A row in Working does not offer Snooze, also when some of its chats are idle.
-  const workingRows = new Set(mode === "workspaces" ? workspaceShelves.working.map(row => row.reference.key) : []);
+  // A working row does not offer Snooze, also when some of its chats are idle. A waiting row does.
+  const workingRows = new Set(mode === "workspaces" ? workspaceShelves.working
+    .filter(row => row.state === "working").map(row => row.reference.key) : []);
   const snoozableChats = selectedChats.filter(chat => !chat.settled && !chat.running && !workingRows.has(chat.row));
   const snoozedChats = selectedChats.filter(chat => chat.snoozedUntil !== null);
   const snoozeSelected = (until: Date | null) => runSelected(until ? "snooze" : "wake", "chats",
@@ -1324,7 +1371,7 @@ function Inbox(view: Props) {
     : shelves.find(group => group.key === shelf)?.items.map(reference =>
     <ThreadRow key={reference.key} reference={reference} shelf={shelf} pendingSettled={pending.get(reference.key)}
       pendingSnooze={pendingSnooze.get(reference.key)} pendingPin={pendingPin.get(reference.key)} now={now} snooze={snooze}
-      hasPendingPermissions={hasPendingPermissions(reference.hostId, reference.id)} findPullRequest={findPullRequest}
+      activity={activityOf(reference)} findPullRequest={findPullRequest}
       chatCountByWorkspace={chatCountByWorkspace} knownLabels={knownLabels}
       change={change} pinChat={pinChat} select={selectOf(reference.key)} shortcut={shortcutOf(reference.key)} view={view} />);
 
