@@ -50,6 +50,10 @@ function shelfOf(state: ChatState): Shelf {
   return "inbox";
 }
 
+function storedSettled(agent: PluginAgentSnapshot): boolean {
+  return agent.metadata?.[settledKey] === true;
+}
+
 function storedSnooze(agent: PluginAgentSnapshot): string | null {
   const value = agent.metadata?.[snoozedKey];
   return typeof value === "string" ? value : null;
@@ -357,6 +361,44 @@ function activeChatState(agent: PluginAgentSnapshot, hasPendingPermissions: bool
   return "idle";
 }
 
+type AgentMetadata = Parameters<ReturnType<ReturnType<typeof usePaseo>["agents"]["ref"]>["setMetadata"]>[0];
+
+// A value that the sidebar stores in agent metadata. pending holds the values that are written but not yet in the chat
+// snapshots. The host answers a write before it sends the chat's new metadata. A pending value stays until the chat's
+// snapshot shows the same value, so the row does not show the old value between the two messages.
+function useStoredValue<Value>(stored: (agent: PluginAgentSnapshot) => Value) {
+  const paseo = usePaseo();
+  const [pending, setPending] = React.useState<ReadonlyMap<string, Value>>(new Map());
+  const locks = React.useRef(new Set<string>());
+  const arrived = useAgents({ where: agent => pending.get(agent.ref.key) === stored(agent) });
+  const clear = (keys: readonly string[]) => setPending(previous => {
+    const next = new Map(previous);
+    for (const key of keys) next.delete(key);
+    return next.size === previous.size ? previous : next;
+  });
+  React.useEffect(() => {
+    if (arrived.length > 0) clear(arrived.map(agent => agent.key));
+  }, [arrived]);
+
+  // Resolves to false when a write for the chat is already in progress. Rejects when the host does not store the value.
+  const write = async (agent: AgentRef, value: Value, metadata: AgentMetadata) => {
+    if (locks.current.has(agent.key)) return false;
+    locks.current.add(agent.key);
+    setPending(previous => new Map(previous).set(agent.key, value));
+    try {
+      await paseo.agents.ref(agent).setMetadata(metadata);
+      return true;
+    } catch (cause) {
+      clear([agent.key]);
+      throw cause;
+    } finally {
+      locks.current.delete(agent.key);
+    }
+  };
+
+  return { pending, write };
+}
+
 type DragSnapshot = {
   target: ResizableSection;
   startHeight: number;
@@ -461,7 +503,7 @@ function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, now, hasPe
   const agent = useAgent(reference);
   if (!agent) return null;
   // An alert can show a settled chat outside Settled, so the action follows the stored flag, not the shelf.
-  const settledFlag = pendingSettled ?? agent.metadata?.[settledKey] === true;
+  const settledFlag = pendingSettled ?? storedSettled(agent);
   // For the same reason, Wake now follows the stored wake time.
   const wakeTime = wakeTimeOf(pendingSnooze !== undefined ? pendingSnooze : storedSnooze(agent));
   const title = agent.title || "Untitled thread";
@@ -696,13 +738,12 @@ function Inbox(view: Props) {
   const measuredHeightsRef = React.useRef({ sections: 0, inbox: 0, working: 0, settled: 0, settledContent: 0 });
   const dragRef = React.useRef<{ snapshot: DragSnapshot; latest: StoredSectionHeights | null } | null>(null);
   const [error, setError] = React.useState("");
-  const [pending, setPending] = React.useState<ReadonlyMap<string, boolean>>(new Map());
-  // Wake times that are written but not yet in the chat snapshots. null wakes the chat.
-  const [pendingSnooze, setPendingSnooze] = React.useState<ReadonlyMap<string, string | null>>(new Map());
+  const { pending, write: writeSettled } = useStoredValue(storedSettled);
+  // A null wake time wakes the chat.
+  const { pending: pendingSnooze, write: writeSnooze } = useStoredValue(storedSnooze);
   // The time that the shelves compare with the wake times. It changes only at a wake time or when the app returns to
   // the foreground, so the shelves do not recompute on a fixed interval.
   const [now, setNow] = React.useState(Date.now);
-  const locks = React.useRef(new Set<string>());
   const projects = useProjects({ orderBy: "displayName" });
   const showProjectSearch = projects.length > 5;
   const projectQuery = showProjectSearch ? projectSearch.trim().toLowerCase() : "";
@@ -746,31 +787,7 @@ function Inbox(view: Props) {
     () => labeledWorkspaces.map(group => group.key).filter(Boolean).sort((left, right) => left.localeCompare(right)),
     [labeledWorkspaces],
   );
-  const isSettled = (key: string, stored: unknown) => pending.get(key) ?? (stored === true);
-  // The host answers a settle or restore before it sends the chat's new metadata. A pending flag stays until
-  // the chat's snapshot shows the same flag, so the row does not show the old flag between the two messages.
-  const storedPending = useAgents({
-    where: agent => pending.get(agent.ref.key) === (agent.metadata?.[settledKey] === true),
-  });
-  React.useEffect(() => {
-    if (storedPending.length === 0) return;
-    setPending(previous => {
-      const next = new Map(previous);
-      for (const agent of storedPending) next.delete(agent.key);
-      return next.size === previous.size ? previous : next;
-    });
-  }, [storedPending]);
-  const storedSnoozePending = useAgents({
-    where: agent => pendingSnooze.get(agent.ref.key) === storedSnooze(agent),
-  });
-  React.useEffect(() => {
-    if (storedSnoozePending.length === 0) return;
-    setPendingSnooze(previous => {
-      const next = new Map(previous);
-      for (const agent of storedSnoozePending) next.delete(agent.key);
-      return next.size === previous.size ? previous : next;
-    });
-  }, [storedSnoozePending]);
+  const isSettled = (agent: PluginAgentSnapshot) => pending.get(agent.ref.key) ?? storedSettled(agent);
   const wakeTime = (agent: PluginAgentSnapshot) => wakeTimeOf(
     pendingSnooze.has(agent.ref.key) ? pendingSnooze.get(agent.ref.key) : storedSnooze(agent),
   );
@@ -781,7 +798,7 @@ function Inbox(view: Props) {
   // A chat that needs input or has an unread error stays out of the collapsed Settled shelf, so a settled chat
   // (for example a subagent settled with its workspace) cannot hide a request. The stored settle flag does not change.
   const onSettledShelf = (agent: PluginAgentSnapshot) =>
-    isSettled(agent.ref.key, agent.metadata?.[settledKey]) && !hasAlert(agent);
+    isSettled(agent) && !hasAlert(agent);
   // For the same reason, an alert shows a snoozed chat in the Inbox, and the stored wake time stays. Work also ends
   // the snooze: the chat shows in Working at once, and the effect below clears its wake time.
   const onSnoozedShelf = (agent: PluginAgentSnapshot) =>
@@ -864,7 +881,7 @@ function Inbox(view: Props) {
     // Chats mode does not use these groups, so skip the work there.
     where: agent => mode === "workspaces" && onShelves(agent),
     groupBy: agent => [
-      chatState(agent), Number(isSettled(agent.ref.key, agent.metadata?.[settledKey])), Number(isRunning(agent)),
+      chatState(agent), Number(isSettled(agent)), Number(isRunning(agent)),
       wakeTime(agent) ?? "",
     ].join("\u0000"),
   });
@@ -962,26 +979,14 @@ function Inbox(view: Props) {
   }
 
   const change: Change = async (agent, settled, title) => {
-    if (locks.current.has(agent.key)) return false;
-    locks.current.add(agent.key);
-    setPending(previous => new Map(previous).set(agent.key, settled));
     setError("");
     try {
       // Settle also ends a snooze, so a restored chat returns to the Inbox.
-      await paseo.agents.ref(agent).setMetadata({ [settledKey]: settled || null, ...(settled ? { [snoozedKey]: null } : {}) });
-      return true;
+      return await writeSettled(agent, settled, { [settledKey]: settled || null, ...(settled ? { [snoozedKey]: null } : {}) });
     } catch (cause) {
       setError("Could not " + (settled ? "settle " : "restore ") + title + ". " +
         (cause instanceof Error ? cause.message : String(cause)));
-      setPending(previous => {
-        const next = new Map(previous);
-        next.delete(agent.key);
-        return next;
-      });
       return false;
-    } finally {
-      // After a stored flag, the pending flag stays until the chat's snapshot shows it. See storedPending.
-      locks.current.delete(agent.key);
     }
   };
 
@@ -993,15 +998,10 @@ function Inbox(view: Props) {
   };
 
   const snooze: Snooze = async (agent, until, title) => {
-    const lock = snoozedKey + "\u0000" + agent.key;
-    if (locks.current.has(lock)) return false;
-    locks.current.add(lock);
     const text = until?.toISOString() ?? null;
-    setPendingSnooze(previous => new Map(previous).set(agent.key, text));
     if (title !== null) setError("");
     try {
-      await paseo.agents.ref(agent).setMetadata({ [snoozedKey]: text });
-      return true;
+      return await writeSnooze(agent, text, { [snoozedKey]: text });
     } catch (cause) {
       // The automatic wake has no user action to report. The chat still shows in Working, and the next client
       // that loads it tries again.
@@ -1009,15 +1009,7 @@ function Inbox(view: Props) {
         setError("Could not " + (until ? "snooze " : "wake ") + title + ". " +
           (cause instanceof Error ? cause.message : String(cause)));
       }
-      setPendingSnooze(previous => {
-        const next = new Map(previous);
-        next.delete(agent.key);
-        return next;
-      });
       return false;
-    } finally {
-      // After a stored wake time, the pending value stays until the chat's snapshot shows it. See storedSnoozePending.
-      locks.current.delete(lock);
     }
   };
 
