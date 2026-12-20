@@ -7,7 +7,7 @@ export function installPopoverStyles() {
   // Shift+click on a row button would select text between rows on web and drop the press.
   style.textContent =
     '[data-testid="thread-inbox-project-popover"] input:focus, [data-testid="thread-inbox-workspace-dialog"] input:focus { outline: none; box-shadow: none; }\n' +
-    '[data-testid="thread-inbox-layout"] [role="button"] { user-select: none; }';
+    '[data-testid="thread-inbox-layout"] [role="button"] { -webkit-user-select: none; user-select: none; }';
   document.head.append(style);
   return () => style.remove();
 }

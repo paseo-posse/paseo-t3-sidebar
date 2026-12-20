@@ -90,14 +90,15 @@ export function useCardMenu(cardRef: React.RefObject<View | null>, showSelection
   return { ...menu, openNative };
 }
 
-function ErrorBanner({ message, colors }: { message: string; colors: Colors }) {
-  const backgroundColor = withAlpha(colors.statusDanger, 0.12, colors.surface2);
-  const borderColor = withAlpha(colors.statusDanger, 0.28, colors.statusDanger);
+function ErrorBanner({ message, colors, tone = "danger" }: { message: string; colors: Colors; tone?: "danger" | "warning" }) {
+  const accent = tone === "warning" ? colors.statusWarning : colors.statusDanger;
+  const backgroundColor = withAlpha(accent, 0.12, colors.surface2);
+  const borderColor = withAlpha(accent, 0.28, accent);
   return <View accessibilityRole="alert" style={[s.errorBanner, { backgroundColor, borderColor }]}>
     <View style={s.errorIcon}>
-      <Icon name="CircleAlert" size={14} color={colors.statusDanger} />
+      <Icon name="CircleAlert" size={14} color={accent} />
     </View>
-    <Text style={[s.errorText, { color: colors.statusDanger }]}>{message}</Text>
+    <Text style={[s.errorText, { color: accent }]}>{message}</Text>
   </View>;
 }
 
@@ -341,7 +342,7 @@ export type MenuTarget = {
   workspaces: readonly WorkspaceRef[];
   chatCount: number;
   runningCount: number;
-  archive: () => void;
+  archive: (force: boolean) => Promise<readonly string[] | null>;
 };
 
 export type RowMenuProps = {
@@ -379,12 +380,19 @@ function WorkspaceName({ workspace, color }: { workspace: WorkspaceRef; color: s
 }
 
 // The host reports a failed or warning-blocked archive in the result, so it does not reject by itself.
-export async function archiveWorkspace(paseo: ReturnType<typeof usePaseo>, workspace: WorkspaceRef) {
-  const { error, archivedAt, warnings } = await paseo.workspaces.ref(workspace).archive();
+// Resolves to blocking warning messages when the host asks for confirmation, or null when archived.
+export async function archiveWorkspace(
+  paseo: ReturnType<typeof usePaseo>,
+  workspace: WorkspaceRef,
+  force = false,
+): Promise<readonly string[] | null> {
+  const ref = paseo.workspaces.ref(workspace);
+  const { error, archivedAt, warnings } = await (force ? ref.archive({ force: true }) : ref.archive());
   if (error) throw new Error(error);
-  if (!archivedAt && warnings?.length) {
-    throw new Error(warnings.map(warning => warning.message).join(" "));
+  if (!archivedAt) {
+    return warnings?.length ? warnings.map(warning => warning.message) : ["Archive was blocked by the host."];
   }
+  return null;
 }
 
 export function RowMenu({
@@ -409,6 +417,7 @@ export function RowMenu({
   // The Snooze row's offset in the menu, so the submenu opens beside it.
   const [snoozeRowTop, setSnoozeRowTop] = React.useState(0);
   const [error, setError] = React.useState("");
+  const [archiveWarnings, setArchiveWarnings] = React.useState<readonly string[]>([]);
   const [pendingAction, setPendingAction] = React.useState<string | null>(null);
   const busy = pendingAction !== null;
   const [renameValue, setRenameValue] = React.useState("");
@@ -430,6 +439,7 @@ export function RowMenu({
     requestIdRef.current += 1;
     setPendingAction(null);
     setError("");
+    setArchiveWarnings([]);
     setActiveDialog(null);
     setSnoozeStep(null);
     setInputFocused(false);
@@ -444,6 +454,7 @@ export function RowMenu({
     requestIdRef.current += 1;
     setPendingAction(null);
     setError("");
+    setArchiveWarnings([]);
     setInputFocused(false);
     if (next === "rename" && target.type === "row") setRenameValue(target.item.title ?? target.item.name);
     if (next === "labels") setLabelInput("");
@@ -465,18 +476,18 @@ export function RowMenu({
     snooze.run(until);
   };
 
-  const runAction = async (
+  const runAction = async <T,>(
     actionName: string,
-    action: () => Promise<unknown>,
-    options: { closeOnSuccess?: boolean; onSuccess?: () => void } = {},
+    action: () => Promise<T>,
+    options: { closeOnSuccess?: boolean; onSuccess?: (result: T) => void } = {},
   ) => {
     const requestId = ++requestIdRef.current;
     setPendingAction(actionName);
     setError("");
     try {
-      await action();
+      const result = await action();
       if (!mountedRef.current || requestIdRef.current !== requestId) return;
-      options.onSuccess?.();
+      options.onSuccess?.(result);
       if (options.closeOnSuccess) dismissAll();
     } catch (cause) {
       if (!mountedRef.current || requestIdRef.current !== requestId) return;
@@ -838,6 +849,7 @@ export function RowMenu({
       const workspaces = target.type === "row" ? [target.workspace] : target.workspaces;
       const several = workspaces.length !== 1;
       const archiveLabel = several ? `Archive ${workspaces.length} workspaces` : "Archive workspace";
+      const hasWarnings = archiveWarnings.length > 0;
       return <DialogShell
         icon="Archive"
         danger
@@ -848,19 +860,26 @@ export function RowMenu({
         footer={<View style={s.footerRow}>
           <DialogButton label="Cancel" variant="secondary" compact={compact} colors={colors} onPress={dismissAll} />
           <DialogButton
-            label={archiveLabel}
+            label={hasWarnings ? "Archive anyway" : archiveLabel}
             variant="danger"
             compact={compact}
             disabled={busy}
             loading={pendingAction === "archive"}
             colors={colors}
             onPress={() => {
-              if (target.type === "row") {
-                void runAction("archive", () => archiveWorkspace(paseo, target.workspace), { closeOnSuccess: true });
-                return;
-              }
-              dismissAll();
-              target.archive();
+              const force = hasWarnings;
+              void runAction(
+                "archive",
+                () => target.type === "row"
+                  ? archiveWorkspace(paseo, target.workspace, force)
+                  : target.archive(force),
+                {
+                  onSuccess: warnings => {
+                    if (warnings) setArchiveWarnings(warnings);
+                    else dismissAll();
+                  },
+                },
+              );
             }}
           />
         </View>}
@@ -892,6 +911,7 @@ export function RowMenu({
             ? "Removes these workspaces and all of their chats from the sidebar. You can restore them from Paseo's archived workspaces."
             : "Removes this workspace and its chats from the sidebar. You can restore it from Paseo's archived workspaces."}
         </Text>
+        {hasWarnings && <ErrorBanner tone="warning" message={archiveWarnings.join("\n")} colors={colors} />}
         {!!error && <ErrorBanner message={error} colors={colors} />}
       </DialogShell>;
     }

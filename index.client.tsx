@@ -842,7 +842,9 @@ function Inbox(view: Props) {
     () => workspaceGroups.some(group => group.key === noProjectKey && group.items.length > 0),
     [workspaceGroups],
   );
-  const showProjectSearch = projects.length + (hasNoProjectWorkspaces ? 1 : 0) > 5;
+  const filteringNoProject = scope?.key === noProjectKey;
+  const showNoProjectOption = hasNoProjectWorkspaces || filteringNoProject;
+  const showProjectSearch = projects.length + (showNoProjectOption ? 1 : 0) > 5;
   const projectQuery = showProjectSearch ? projectSearch.trim().toLowerCase() : "";
   const matchingProjects = useProjects({
     orderBy: "displayName", where: project => project.displayName.toLowerCase().includes(projectQuery),
@@ -850,7 +852,6 @@ function Inbox(view: Props) {
   const selectedProject = scope && scope.key !== noProjectKey
     ? projects.find(project => project.key === scope.key) ?? null
     : null;
-  const filteringNoProject = scope?.key === noProjectKey && hasNoProjectWorkspaces;
   const activeScope = selectedProject
     ? { key: selectedProject.key, name: scope!.name }
     : filteringNoProject
@@ -1278,11 +1279,44 @@ function Inbox(view: Props) {
       .filter(chat => chat.pinned === allPinned)
       .map(chat => ({ row: chat.row, run: () => storePinned(chat.reference, !allPinned) })));
 
-  const archiveSelected = () => runSelected("archive", "workspaces", selectedWorkspaces.map(workspace => ({
-    // In Chats mode a failed workspace selects one of its chats again.
-    row: selectedChats.find(chat => workspaceByAgent.get(chat.reference.key) === workspace.key)?.row ?? workspace.key,
-    run: () => archiveWorkspace(paseo, workspace),
-  })));
+  const archiveSelected = async (force: boolean): Promise<readonly string[] | null> => {
+    setError("");
+    const tasks = selectedWorkspaces.map(workspace => ({
+      // In Chats mode keep a representative chat row selected when a workspace stays unarchived.
+      row: selectedChats.find(chat => workspaceByAgent.get(chat.reference.key) === workspace.key)?.row ?? workspace.key,
+      workspace,
+    }));
+    const results = await Promise.allSettled(tasks.map(task => archiveWorkspace(paseo, task.workspace, force)));
+    const blockedRows: string[] = [];
+    const warnings: string[] = [];
+    const errors: { row: string; cause: unknown }[] = [];
+    results.forEach((result, index) => {
+      const { row } = tasks[index];
+      if (result.status === "rejected") {
+        errors.push({ row, cause: result.reason });
+      } else if (result.value) {
+        blockedRows.push(row);
+        for (const message of result.value) {
+          if (!warnings.includes(message)) warnings.push(message);
+        }
+      }
+    });
+    if (blockedRows.length === 0 && errors.length === 0) {
+      exitSelection();
+      return null;
+    }
+    const remaining = [...blockedRows, ...errors.map(failure => failure.row)];
+    if (modeRef.current === mode) setSelection(selectRows(remaining));
+    if (warnings.length > 0) {
+      if (errors.length > 0) {
+        const { cause } = errors[0];
+        setError(`Could not archive ${errors.length} of ${tasks.length} workspaces. ` + (cause instanceof Error ? cause.message : String(cause)));
+      }
+      return warnings;
+    }
+    const { cause } = errors[0];
+    throw new Error(`Could not archive ${errors.length} of ${tasks.length} workspaces. ` + (cause instanceof Error ? cause.message : String(cause)));
+  };
 
   const selectedCount = selection?.keys.size ?? 0;
   const selectedUnit = mode === "workspaces" ? "workspace" : "chat";
@@ -1442,7 +1476,7 @@ function Inbox(view: Props) {
       title={selectedCount + " " + selectedUnit + (selectedCount === 1 ? "" : "s")}
       target={{
         type: "selection", workspaces: selectedWorkspaces, runningCount: runningInSelectedWorkspaces,
-        archive: () => void archiveSelected(),
+        archive: archiveSelected,
         chatCount: selectedWorkspaces.reduce((count, workspace) => count + (chatCountByWorkspace.get(workspace.key) ?? 0), 0),
       }}
       settle={selectionSettle} snooze={selectionSnooze}
@@ -1474,16 +1508,16 @@ function Inbox(view: Props) {
             {(!projectQuery || "all projects".includes(projectQuery)) && <PopoverOption
               icon={<Icon name="Folder" size={16} color={colors.foregroundMuted} />} label="All projects"
               selected={!activeScope} compact={view.layout.compact} colors={colors} onPress={() => { setScope(null); closePicker(); }} />}
-            {hasNoProjectWorkspaces && (!projectQuery || noProjectLabel.toLowerCase().includes(projectQuery)) && <PopoverOption
+            {showNoProjectOption && (!projectQuery || noProjectLabel.toLowerCase().includes(projectQuery)) && <PopoverOption
               icon={<Icon name="Folder" size={16} color={colors.foregroundMuted} />} label={noProjectLabel}
               selected={filteringNoProject} compact={view.layout.compact} colors={colors}
               onPress={() => { setScope({ key: noProjectKey, name: noProjectLabel }); closePicker(); }} />}
             {matchingProjects.map(project => <ProjectChoice key={project.key} project={project} compact={view.layout.compact} colors={colors}
               selected={selectedProject?.key === project.key} pick={name => { setScope({ key: project.key, name }); closePicker(); }} />)}
             {matchingProjects.length === 0 && projectQuery !== "" && !"all projects".includes(projectQuery)
-              && !(hasNoProjectWorkspaces && noProjectLabel.toLowerCase().includes(projectQuery)) &&
+              && !(showNoProjectOption && noProjectLabel.toLowerCase().includes(projectQuery)) &&
               <Text style={[s.message, { color: colors.foregroundMuted }]}>No matching projects</Text>}
-            {projects.length === 0 && !hasNoProjectWorkspaces && <Text style={[s.message, { color: colors.foregroundMuted }]}>No projects</Text>}
+            {projects.length === 0 && !showNoProjectOption && <Text style={[s.message, { color: colors.foregroundMuted }]}>No projects</Text>}
           </ScrollView>
         </View>
       </View>
