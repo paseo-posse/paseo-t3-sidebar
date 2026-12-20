@@ -34,7 +34,6 @@ const BACKDROP_COLOR = "rgba(0, 0, 0, 0.55)";
 const DANGER_BUTTON_TEXT = "#ffffff";
 const MENU_WIDTH = 232;
 const SUBMENU_WIDTH = 212;
-const NO_PROJECT_LABEL = "No project";
 
 function withAlpha(color: string, alpha: number, fallback: string): string {
   const value = color.trim();
@@ -342,7 +341,7 @@ export type MenuTarget = {
   workspaces: readonly WorkspaceRef[];
   chatCount: number;
   runningCount: number;
-  archive: (force: boolean) => Promise<readonly string[] | null>;
+  archive: (force: boolean) => Promise<ArchiveBlocked | null>;
 };
 
 export type RowMenuProps = {
@@ -373,6 +372,16 @@ export type MenuSettle = { settled: boolean; pending: boolean; chats?: number; r
 
 // The pin of the row: the chat's own pin on a chat row, and the workspace pin on a workspace row. run toggles it.
 export type MenuPin = { pinned: boolean; pending: boolean; run: () => void };
+
+// Workspaces without a project have project === null in Paseo 0.22.
+export const NO_PROJECT_LABEL = "No project";
+
+export function ProjectIconOrFolder({ project, size, color }: { project: PluginWorkspaceSnapshot["project"]; size: number; color: string }) {
+  return project ? <ProjectIcon project={project} size={size} /> : <Icon name="Folder" size={size} color={color} />;
+}
+
+// warnings blocked the archive until the user forces it. error reports workspaces that failed in the same bulk archive.
+export type ArchiveBlocked = { warnings: readonly string[]; error: string | null };
 
 function WorkspaceName({ workspace, color }: { workspace: WorkspaceRef; color: string }) {
   const name = useWorkspace(workspace, item => item.title || item.name);
@@ -706,7 +715,7 @@ export function RowMenu({
         icon="Pencil"
         title="Rename workspace"
         subtitle={<>
-          {row.item.project ? <ProjectIcon project={row.item.project} size={13} /> : <Icon name="Folder" size={13} color={colors.foregroundMuted} />}
+          <ProjectIconOrFolder project={row.item.project} size={13} color={colors.foregroundMuted} />
           <Text numberOfLines={1} style={[s.dialogSubtitleText, { color: colors.foregroundMuted }]}>
             {`${projectName} · ${row.item.name}`}
           </Text>
@@ -870,13 +879,16 @@ export function RowMenu({
               const force = hasWarnings;
               void runAction(
                 "archive",
-                () => target.type === "row"
-                  ? archiveWorkspace(paseo, target.workspace, force)
-                  : target.archive(force),
+                async () => {
+                  if (target.type === "selection") return target.archive(force);
+                  const warnings = await archiveWorkspace(paseo, target.workspace, force);
+                  return warnings && { warnings, error: null };
+                },
                 {
-                  onSuccess: warnings => {
-                    if (warnings) setArchiveWarnings(warnings);
-                    else dismissAll();
+                  onSuccess: blocked => {
+                    if (!blocked) return dismissAll();
+                    setArchiveWarnings(blocked.warnings);
+                    setError(blocked.error ?? "");
                   },
                 },
               );
@@ -894,7 +906,7 @@ export function RowMenu({
           {target.type === "row" && <View style={s.impactRow}>
             <Text style={[s.impactKey, { color: colors.foregroundMuted }]}>Project</Text>
             <View style={s.impactProjectValue}>
-              {target.item.project ? <ProjectIcon project={target.item.project} size={13} /> : <Icon name="Folder" size={13} color={colors.foregroundMuted} />}
+              <ProjectIconOrFolder project={target.item.project} size={13} color={colors.foregroundMuted} />
               <Text numberOfLines={1} style={[s.impactValue, { color: colors.foreground }]}>{target.item.projectDisplayName ?? NO_PROJECT_LABEL}</Text>
             </View>
           </View>}

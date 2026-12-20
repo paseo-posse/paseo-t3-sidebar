@@ -17,7 +17,8 @@ import {
 import { addRowShortcuts, useRowShortcuts } from "./client/shortcuts";
 import { formatWakeTime } from "./client/snooze-picker";
 import {
-  RowMenu, archiveWorkspace, useCardMenu, useMenuState, type MenuPin, type MenuSettle, type MenuSnooze, type MenuState,
+  NO_PROJECT_LABEL, ProjectIconOrFolder, RowMenu, archiveWorkspace, useCardMenu, useMenuState, type MenuPin, type MenuSettle, type MenuSnooze, type MenuState,
+  type ArchiveBlocked,
 } from "./client/workspace-menu";
 
 const settledKey = "thread-inbox.settled";
@@ -35,7 +36,6 @@ type Props = PluginSidebarViewProps;
 type Colors = Props["theme"]["colors"];
 // Workspaces without a project have project === null; group them under an empty key that never matches a ProjectRef key.
 const noProjectKey = "";
-const noProjectLabel = "No project";
 const shelfOrder = ["inbox", "working", "snoozed", "settled"] as const;
 type Shelf = typeof shelfOrder[number];
 type ResizableSection = "working" | "settled";
@@ -616,7 +616,7 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
   const actionPending = unpinAction ? unpinAction.pending : snoozed ? snooze.pending : settle.pending;
   const actionHot = actionHover && !actionPending && shortcut === null;
   const actions = kind === "chat" ? "Chat actions" : "Workspace actions";
-  const projectName = item.projectDisplayName ?? noProjectLabel;
+  const projectName = item.projectDisplayName ?? NO_PROJECT_LABEL;
   return <View ref={cardRef} style={s.card}>
     {attentionColor && <View pointerEvents="none"
       style={[s.rowFill, { backgroundColor: attentionColor, opacity: 0.16 }]} />}
@@ -647,8 +647,7 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
       </View>
       <View style={[s.line, s.metaLine]}>
         <View style={s.iconSlot}>
-          {item.project ? <ProjectIcon project={item.project} size={14} />
-            : <Icon name="Folder" size={14} color={colors.foregroundMuted} />}
+          <ProjectIconOrFolder project={item.project} size={14} color={colors.foregroundMuted} />
         </View>
         <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{projectName}</Text>
         {provider && <ProviderIcon provider={provider.name} hostId={provider.hostId} size={13} color={colors.foregroundMuted} />}
@@ -855,7 +854,7 @@ function Inbox(view: Props) {
   const activeScope = selectedProject
     ? { key: selectedProject.key, name: scope!.name }
     : filteringNoProject
-      ? { key: noProjectKey, name: noProjectLabel }
+      ? { key: noProjectKey, name: NO_PROJECT_LABEL }
       : null;
   const projectByWorkspace = React.useMemo(() => {
     const lookup = new Map<string, string>();
@@ -1279,7 +1278,7 @@ function Inbox(view: Props) {
       .filter(chat => chat.pinned === allPinned)
       .map(chat => ({ row: chat.row, run: () => storePinned(chat.reference, !allPinned) })));
 
-  const archiveSelected = async (force: boolean): Promise<readonly string[] | null> => {
+  const archiveSelected = async (force: boolean): Promise<ArchiveBlocked | null> => {
     setError("");
     const tasks = selectedWorkspaces.map(workspace => ({
       // In Chats mode keep a representative chat row selected when a workspace stays unarchived.
@@ -1305,17 +1304,14 @@ function Inbox(view: Props) {
       exitSelection();
       return null;
     }
-    const remaining = [...blockedRows, ...errors.map(failure => failure.row)];
+    const failure = errors.length === 0 ? null : `Could not archive ${errors.length} of ${tasks.length} workspaces. `
+      + (errors[0].cause instanceof Error ? errors[0].cause.message : String(errors[0].cause));
+    // Keep only the warned rows selected, so "Archive anyway" forces them and not the rows that failed.
+    // The dialog shows the failure next to the warnings.
+    const remaining = warnings.length > 0 ? blockedRows : errors.map(error => error.row);
     if (modeRef.current === mode) setSelection(selectRows(remaining));
-    if (warnings.length > 0) {
-      if (errors.length > 0) {
-        const { cause } = errors[0];
-        setError(`Could not archive ${errors.length} of ${tasks.length} workspaces. ` + (cause instanceof Error ? cause.message : String(cause)));
-      }
-      return warnings;
-    }
-    const { cause } = errors[0];
-    throw new Error(`Could not archive ${errors.length} of ${tasks.length} workspaces. ` + (cause instanceof Error ? cause.message : String(cause)));
+    if (warnings.length > 0) return { warnings, error: failure };
+    throw new Error(failure!);
   };
 
   const selectedCount = selection?.keys.size ?? 0;
@@ -1508,14 +1504,14 @@ function Inbox(view: Props) {
             {(!projectQuery || "all projects".includes(projectQuery)) && <PopoverOption
               icon={<Icon name="Folder" size={16} color={colors.foregroundMuted} />} label="All projects"
               selected={!activeScope} compact={view.layout.compact} colors={colors} onPress={() => { setScope(null); closePicker(); }} />}
-            {showNoProjectOption && (!projectQuery || noProjectLabel.toLowerCase().includes(projectQuery)) && <PopoverOption
-              icon={<Icon name="Folder" size={16} color={colors.foregroundMuted} />} label={noProjectLabel}
+            {showNoProjectOption && (!projectQuery || NO_PROJECT_LABEL.toLowerCase().includes(projectQuery)) && <PopoverOption
+              icon={<Icon name="Folder" size={16} color={colors.foregroundMuted} />} label={NO_PROJECT_LABEL}
               selected={filteringNoProject} compact={view.layout.compact} colors={colors}
-              onPress={() => { setScope({ key: noProjectKey, name: noProjectLabel }); closePicker(); }} />}
+              onPress={() => { setScope({ key: noProjectKey, name: NO_PROJECT_LABEL }); closePicker(); }} />}
             {matchingProjects.map(project => <ProjectChoice key={project.key} project={project} compact={view.layout.compact} colors={colors}
               selected={selectedProject?.key === project.key} pick={name => { setScope({ key: project.key, name }); closePicker(); }} />)}
             {matchingProjects.length === 0 && projectQuery !== "" && !"all projects".includes(projectQuery)
-              && !(showNoProjectOption && noProjectLabel.toLowerCase().includes(projectQuery)) &&
+              && !(showNoProjectOption && NO_PROJECT_LABEL.toLowerCase().includes(projectQuery)) &&
               <Text style={[s.message, { color: colors.foregroundMuted }]}>No matching projects</Text>}
             {projects.length === 0 && !showNoProjectOption && <Text style={[s.message, { color: colors.foregroundMuted }]}>No projects</Text>}
           </ScrollView>
