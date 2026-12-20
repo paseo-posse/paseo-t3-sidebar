@@ -33,6 +33,9 @@ const MIN_SECTION_HEIGHT = 56;
 const AUTO_SECTION_SHARE = 0.35;
 type Props = PluginSidebarViewProps;
 type Colors = Props["theme"]["colors"];
+// Workspaces without a project have project === null; group them under an empty key that never matches a ProjectRef key.
+const noProjectKey = "";
+const noProjectLabel = "No project";
 const shelfOrder = ["inbox", "working", "snoozed", "settled"] as const;
 type Shelf = typeof shelfOrder[number];
 type ResizableSection = "working" | "settled";
@@ -613,6 +616,7 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
   const actionPending = unpinAction ? unpinAction.pending : snoozed ? snooze.pending : settle.pending;
   const actionHot = actionHover && !actionPending && shortcut === null;
   const actions = kind === "chat" ? "Chat actions" : "Workspace actions";
+  const projectName = item.projectDisplayName ?? noProjectLabel;
   return <View ref={cardRef} style={s.card}>
     {attentionColor && <View pointerEvents="none"
       style={[s.rowFill, { backgroundColor: attentionColor, opacity: 0.16 }]} />}
@@ -621,7 +625,7 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
       style={[s.rowFill, { backgroundColor: colors.foreground, opacity: marked ? 0.11 : 0.05 }]} />}
     {selected && <View pointerEvents="none" style={[s.activeBar, { backgroundColor: colors.foreground }]} />}
     <Pressable accessibilityRole="button"
-      accessibilityLabel={[title, select.checked && "Selected", item.projectDisplayName, pin.pinned && "Pinned", provider?.name, status, !working && !snoozed && age, pullRequest?.label, ...details]
+      accessibilityLabel={[title, select.checked && "Selected", projectName, pin.pinned && "Pinned", provider?.name, status, !working && !snoozed && age, pullRequest?.label, ...details]
         .filter(Boolean).join(", ")}
       accessibilityState={{ selected: marked }}
       onPress={event => {
@@ -642,8 +646,11 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
         {pullRequest && <PullRequestIcon state={pullRequest.state} colors={colors} />}
       </View>
       <View style={[s.line, s.metaLine]}>
-        <View style={s.iconSlot}><ProjectIcon project={item.project} size={14} /></View>
-        <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{item.projectDisplayName}</Text>
+        <View style={s.iconSlot}>
+          {item.project ? <ProjectIcon project={item.project} size={14} />
+            : <Icon name="Folder" size={14} color={colors.foregroundMuted} />}
+        </View>
+        <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{projectName}</Text>
         {provider && <ProviderIcon provider={provider.name} hostId={provider.hostId} size={13} color={colors.foregroundMuted} />}
         {working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} />
           : <Text style={[s.small, s.time, { color: colors.foregroundMuted }]}>{age}</Text>}
@@ -720,7 +727,7 @@ function WorkspaceCard({ row, pending, snoozePending, now, pullRequest, chatCoun
   // The user can then settle more chats without reopening the drawer.
   const toggleSettled = async () => {
     const stored = await settleWorkspace(row, !settledFlag, title);
-    if (stored && !settledFlag && !compact && selectedNow.current) view.navigation.openProject(item.project);
+    if (stored && !settledFlag && !compact && selectedNow.current && item.project) view.navigation.openProject(item.project);
   };
   const chatText = row.chats.length === 1 ? "1 chat" : row.chats.length + " chats";
   // The row wakes when its first snoozed chat wakes, so it shows the earliest wake time.
@@ -827,16 +834,28 @@ function Inbox(view: Props) {
   // the foreground, so the shelves do not recompute on a fixed interval.
   const [now, setNow] = React.useState(Date.now);
   const projects = useProjects({ orderBy: "displayName" });
-  const showProjectSearch = projects.length > 5;
+  const pinnedWorkspaces = useWorkspaces({ where: item => item.pinnedAt !== null });
+  const pinnedKeys = React.useMemo(() => new Set(pinnedWorkspaces.map(item => item.key)), [pinnedWorkspaces]);
+  // Exclude background workspaces so their threads stay hidden from every shelf.
+  const workspaceGroups = useWorkspaces({ where: item => !item.background, groupBy: item => item.project?.key ?? noProjectKey });
+  const hasNoProjectWorkspaces = React.useMemo(
+    () => workspaceGroups.some(group => group.key === noProjectKey && group.items.length > 0),
+    [workspaceGroups],
+  );
+  const showProjectSearch = projects.length + (hasNoProjectWorkspaces ? 1 : 0) > 5;
   const projectQuery = showProjectSearch ? projectSearch.trim().toLowerCase() : "";
   const matchingProjects = useProjects({
     orderBy: "displayName", where: project => project.displayName.toLowerCase().includes(projectQuery),
   });
-  const selectedProject = projects.find(project => project.key === scope?.key);
-  const pinnedWorkspaces = useWorkspaces({ where: item => item.pinnedAt !== null });
-  const pinnedKeys = React.useMemo(() => new Set(pinnedWorkspaces.map(item => item.key)), [pinnedWorkspaces]);
-  // Exclude background workspaces so their threads stay hidden from every shelf.
-  const workspaceGroups = useWorkspaces({ where: item => !item.background, groupBy: item => item.project.key });
+  const selectedProject = scope && scope.key !== noProjectKey
+    ? projects.find(project => project.key === scope.key) ?? null
+    : null;
+  const filteringNoProject = scope?.key === noProjectKey && hasNoProjectWorkspaces;
+  const activeScope = selectedProject
+    ? { key: selectedProject.key, name: scope!.name }
+    : filteringNoProject
+      ? { key: noProjectKey, name: noProjectLabel }
+      : null;
   const projectByWorkspace = React.useMemo(() => {
     const lookup = new Map<string, string>();
     for (const group of workspaceGroups) {
@@ -940,7 +959,7 @@ function Inbox(view: Props) {
     const projectKey = projectByWorkspace.get(agent.workspace.key);
     if (projectKey === undefined) return false;
     // Scope every shelf to the selected project.
-    return !selectedProject || projectKey === selectedProject.key;
+    return !activeScope || projectKey === activeScope.key;
   };
   // A snapshot is a new object when its chat changes, so each sort and grouping finds each chat's shelf once.
   const shelfCache = new WeakMap<PluginAgentSnapshot, Shelf>();
@@ -1393,13 +1412,13 @@ function Inbox(view: Props) {
         </Pressable>)}
       </View>
       <View style={s.grow} />
-      {selectedProject && scope ? <View ref={filterRef} style={[s.filterChip, { backgroundColor: colors.surface2, borderColor: colors.border }]}>
+      {activeScope ? <View ref={filterRef} style={[s.filterChip, { backgroundColor: colors.surface2, borderColor: colors.border }]}>
         <Pressable accessibilityRole="button"
-          accessibilityLabel={"Filter by project, " + scope.name}
+          accessibilityLabel={"Filter by project, " + activeScope.name}
           accessibilityState={{ expanded: picker }} onPress={togglePicker} hitSlop={{ top: 5, bottom: 5 }}
           style={[s.filterChipTrigger, view.layout.compact && s.filterChipTriggerCompact]}>
           <Icon name="ListFilter" size={12} color={colors.foregroundMuted} />
-          <Text numberOfLines={1} style={[s.filterChipLabel, { color: colors.foreground }]}>{scope.name}</Text>
+          <Text numberOfLines={1} style={[s.filterChipLabel, { color: colors.foreground }]}>{activeScope.name}</Text>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Clear project filter" hitSlop={5}
           onPress={() => { setScope(null); closePicker(); }}
@@ -1454,12 +1473,17 @@ function Inbox(view: Props) {
           <ScrollView style={s.popoverList} contentContainerStyle={s.popoverListContent} keyboardShouldPersistTaps="handled">
             {(!projectQuery || "all projects".includes(projectQuery)) && <PopoverOption
               icon={<Icon name="Folder" size={16} color={colors.foregroundMuted} />} label="All projects"
-              selected={!selectedProject} compact={view.layout.compact} colors={colors} onPress={() => { setScope(null); closePicker(); }} />}
+              selected={!activeScope} compact={view.layout.compact} colors={colors} onPress={() => { setScope(null); closePicker(); }} />}
+            {hasNoProjectWorkspaces && (!projectQuery || noProjectLabel.toLowerCase().includes(projectQuery)) && <PopoverOption
+              icon={<Icon name="Folder" size={16} color={colors.foregroundMuted} />} label={noProjectLabel}
+              selected={filteringNoProject} compact={view.layout.compact} colors={colors}
+              onPress={() => { setScope({ key: noProjectKey, name: noProjectLabel }); closePicker(); }} />}
             {matchingProjects.map(project => <ProjectChoice key={project.key} project={project} compact={view.layout.compact} colors={colors}
               selected={selectedProject?.key === project.key} pick={name => { setScope({ key: project.key, name }); closePicker(); }} />)}
-            {matchingProjects.length === 0 && projectQuery !== "" && !"all projects".includes(projectQuery) &&
+            {matchingProjects.length === 0 && projectQuery !== "" && !"all projects".includes(projectQuery)
+              && !(hasNoProjectWorkspaces && noProjectLabel.toLowerCase().includes(projectQuery)) &&
               <Text style={[s.message, { color: colors.foregroundMuted }]}>No matching projects</Text>}
-            {projects.length === 0 && <Text style={[s.message, { color: colors.foregroundMuted }]}>No projects</Text>}
+            {projects.length === 0 && !hasNoProjectWorkspaces && <Text style={[s.message, { color: colors.foregroundMuted }]}>No projects</Text>}
           </ScrollView>
         </View>
       </View>
@@ -1503,7 +1527,7 @@ function Inbox(view: Props) {
       >
         {rows("settled")}
         {settledCount === 0 && <Text style={[s.message, { color: colors.foregroundMuted }]}>
-          {"No settled " + (mode === "workspaces" ? "workspaces" : "chats") + (selectedProject ? " in this project" : "")}
+          {"No settled " + (mode === "workspaces" ? "workspaces" : "chats") + (activeScope ? (filteringNoProject ? " without a project" : " in this project") : "")}
         </Text>}
       </ScrollView>}
     </View>
@@ -1537,8 +1561,7 @@ const s = StyleSheet.create({
   popoverRowCompact: { minHeight: 44 },
   projectLabel: { flex: 1, fontSize: 13, fontWeight: "500" },
   list: { paddingHorizontal: 6, paddingVertical: 4 },
-  // Shift+click would also select the text between two rows, and react-native-web then drops the press.
-  card: { userSelect: "none", flexDirection: "row", marginVertical: 1, borderRadius: 6 },
+  card: { flexDirection: "row", marginVertical: 1, borderRadius: 6 },
   rowFill: { ...StyleSheet.absoluteFillObject, borderRadius: 6 },
   activeBar: { position: "absolute", left: 0, top: 6, bottom: 6, width: 3, borderRadius: 2 },
   settledMuted: { opacity: 0.7 },

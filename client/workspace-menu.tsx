@@ -34,6 +34,7 @@ const BACKDROP_COLOR = "rgba(0, 0, 0, 0.55)";
 const DANGER_BUTTON_TEXT = "#ffffff";
 const MENU_WIDTH = 232;
 const SUBMENU_WIDTH = 212;
+const NO_PROJECT_LABEL = "No project";
 
 function withAlpha(color: string, alpha: number, fallback: string): string {
   const value = color.trim();
@@ -377,10 +378,13 @@ function WorkspaceName({ workspace, color }: { workspace: WorkspaceRef; color: s
   return <Text numberOfLines={1} style={[s.impactValue, { color }]}>{name}</Text>;
 }
 
-// The host reports a failed archive in the result, so it does not reject by itself.
+// The host reports a failed or warning-blocked archive in the result, so it does not reject by itself.
 export async function archiveWorkspace(paseo: ReturnType<typeof usePaseo>, workspace: WorkspaceRef) {
-  const { error } = await paseo.workspaces.ref(workspace).archive();
+  const { error, archivedAt, warnings } = await paseo.workspaces.ref(workspace).archive();
   if (error) throw new Error(error);
+  if (!archivedAt && warnings?.length) {
+    throw new Error(warnings.map(warning => warning.message).join(" "));
+  }
 }
 
 export function RowMenu({
@@ -651,7 +655,8 @@ export function RowMenu({
     <MenuRow icon="CalendarClock" label="Pick date and time…" sheet={isSheet} colors={colors} onPress={openSnoozePicker} />
   </>;
 
-  const snoozeSubtitle = row ? `${workspaceDisplayName} · ${row.item.projectDisplayName}` : title;
+  const projectName = row ? (row.item.projectDisplayName ?? NO_PROJECT_LABEL) : null;
+  const snoozeSubtitle = row ? `${workspaceDisplayName} · ${projectName}` : title;
   const pickPast = pick.getTime() <= now;
   const snoozePicker = <SnoozePicker value={pick} onChange={setPick} now={now} sheet={isSheet} colors={colors} />;
   const snoozeButton = <DialogButton
@@ -690,9 +695,9 @@ export function RowMenu({
         icon="Pencil"
         title="Rename workspace"
         subtitle={<>
-          <ProjectIcon project={row.item.project} size={13} />
+          {row.item.project ? <ProjectIcon project={row.item.project} size={13} /> : <Icon name="Folder" size={13} color={colors.foregroundMuted} />}
           <Text numberOfLines={1} style={[s.dialogSubtitleText, { color: colors.foregroundMuted }]}>
-            {`${row.item.projectDisplayName} · ${row.item.name}`}
+            {`${projectName} · ${row.item.name}`}
           </Text>
         </>}
         compact={compact}
@@ -747,7 +752,7 @@ export function RowMenu({
         icon="Tags"
         title="Workspace labels"
         subtitle={<Text numberOfLines={1} style={[s.dialogSubtitleText, { color: colors.foregroundMuted }]}>
-          {`${workspaceDisplayName} · ${row.item.projectDisplayName}`}
+          {`${workspaceDisplayName} · ${projectName}`}
         </Text>}
         compact={compact}
         colors={colors}
@@ -870,8 +875,8 @@ export function RowMenu({
           {target.type === "row" && <View style={s.impactRow}>
             <Text style={[s.impactKey, { color: colors.foregroundMuted }]}>Project</Text>
             <View style={s.impactProjectValue}>
-              <ProjectIcon project={target.item.project} size={13} />
-              <Text numberOfLines={1} style={[s.impactValue, { color: colors.foreground }]}>{target.item.projectDisplayName}</Text>
+              {target.item.project ? <ProjectIcon project={target.item.project} size={13} /> : <Icon name="Folder" size={13} color={colors.foregroundMuted} />}
+              <Text numberOfLines={1} style={[s.impactValue, { color: colors.foreground }]}>{target.item.projectDisplayName ?? NO_PROJECT_LABEL}</Text>
             </View>
           </View>}
           <View style={s.impactRow}>
@@ -937,8 +942,8 @@ export function RowMenu({
                   : !row
                   ? "Selected rows"
                   : kind === "chat"
-                  ? `${row.item.projectDisplayName} · ${workspaceDisplayName}`
-                  : `${row.item.projectDisplayName} · ${formatChatCount(row.chatCount)}`}
+                  ? `${projectName} · ${workspaceDisplayName}`
+                  : `${projectName} · ${formatChatCount(row.chatCount)}`}
               </Text>
             </View>
             <ScrollView style={s.sheetScroll} bounces={false}>
