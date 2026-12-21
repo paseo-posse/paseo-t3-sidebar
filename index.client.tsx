@@ -7,7 +7,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, ProjectIcon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
-  attachEscapeKey, attachVerticalResizeHandle, getPopoverPosition, installPopoverStyles, isShiftPress,
+  attachEscapeKey, attachVerticalResizeHandle, getPopoverPosition, installPopoverStyles, isCommandPress, isShiftPress,
   loadSectionHeights, loadSidebarMode, saveSectionHeights, saveSidebarMode, type ResizeHandleVisualState,
   type SidebarMode as Mode, type StoredSectionHeights,
 } from "./client/web";
@@ -630,7 +630,7 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
       accessibilityState={{ selected: marked }}
       onPress={event => {
         const shift = isShiftPress(event);
-        if (select.active || shift) select.press(shift);
+        if (select.active || shift || isCommandPress(event)) select.press(shift);
         else onPress();
       }}
       onLongPress={menu.openNative}

@@ -86,6 +86,15 @@ export function isDesktopApp(): boolean {
 
 const usesCmdKey = () => navigator.userAgent.includes("Mac");
 
+// True for a press with Cmd (Ctrl on Windows and Linux) held, and without Shift or the other modifier. Native presses
+// have no modifier keys.
+export function isCommandPress(event: { nativeEvent: unknown }): boolean {
+  if (Platform.OS !== "web") return false;
+  const { shiftKey, metaKey, ctrlKey } = event.nativeEvent as MouseEvent;
+  const command = usesCmdKey() ? metaKey && !ctrlKey : ctrlKey && !metaKey;
+  return command && !shiftKey;
+}
+
 // True when Ctrl with a number belongs to the focused terminal. On a Mac, Cmd with a number is free in a terminal.
 export function terminalTakesCtrlKeys(): boolean {
   return !usesCmdKey() && !!document.activeElement?.closest("[data-testid='terminal-surface'], .xterm");
