@@ -325,12 +325,9 @@ function adoPullRequestOf(metadata: PluginWorkspaceSnapshot["metadata"]): Worksp
     : raw.checksStatus === "failing" ? "open_failing"
     : raw.checksStatus === "running" ? "open_in_progress"
     : "open";
-  const unresolvedComments = typeof raw.unresolvedComments === "number"
-    && Number.isFinite(raw.unresolvedComments) && raw.unresolvedComments > 0
-    ? Math.floor(raw.unresolvedComments) : 0;
-  const prLabel = typeof raw.label === "string" && raw.label.trim() ? raw.label.trim()
-    : typeof raw.id === "number" && Number.isFinite(raw.id) ? "!" + raw.id : null;
-  const name = prLabel ? "Pull request " + prLabel : "Pull request";
+  const unresolvedComments = typeof raw.unresolvedComments === "number" && raw.unresolvedComments > 0
+    ? raw.unresolvedComments : 0;
+  const name = typeof raw.label === "string" && raw.label ? "Pull request " + raw.label : "Pull request";
   const description = state === "draft" ? "draft"
     : state === "merged" ? "merged"
     : state === "closed" ? "abandoned"
@@ -661,7 +658,7 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
   const actionHot = actionHover && !actionPending && shortcut === null;
   const actions = kind === "chat" ? "Chat actions" : "Workspace actions";
   const projectName = item.projectDisplayName ?? NO_PROJECT_LABEL;
-  const resolvedPullRequest = adoPullRequestOf(item.metadata) ?? pullRequest;
+  const resolvedPullRequest = pullRequest ?? adoPullRequestOf(item.metadata);
   return <View ref={cardRef} style={s.card}>
     {attentionColor && <View pointerEvents="none"
       style={[s.rowFill, { backgroundColor: attentionColor, opacity: 0.16 }]} />}
