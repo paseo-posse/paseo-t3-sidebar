@@ -620,8 +620,8 @@ function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin
 }
 
 // The row that Chats and Workspaces share. The settle button fills the end of the row, after a divider.
-//   [status]  title                     [PR] | [settle]
-//   [project] project name   [provider] [time] |
+//   [status]  title                               | [settle]
+//   [project] project name [PR] [provider] [time] |
 // Only chat rows have a provider. details adds row-specific facts to the accessibility label. On a snoozed row, the
 // time is the wake time and the end button wakes the row. While rows are selected, a check box replaces the end button.
 // shortcut is the row number to show in the end button while Cmd is held, or null.
@@ -685,13 +685,13 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
         <Text numberOfLines={1} style={[s.rowTitle, s.grow, { color: colors.foreground }]}>
           {title}
         </Text>
-        {resolvedPullRequest && <PullRequestBadge pullRequest={resolvedPullRequest} colors={colors} />}
       </View>
       <View style={[s.line, s.metaLine]}>
         <View style={s.iconSlot}>
           <ProjectIconOrFolder project={item.project} size={14} color={colors.foregroundMuted} />
         </View>
         <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{projectName}</Text>
+        {resolvedPullRequest && <PullRequestBadge pullRequest={resolvedPullRequest} colors={colors} />}
         {provider && <ProviderIcon provider={provider.name} hostId={provider.hostId} size={13} color={colors.foregroundMuted} />}
         {working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} />
           : <Text style={[s.small, s.time, { color: colors.foregroundMuted }]}>{age}</Text>}
