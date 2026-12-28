@@ -307,10 +307,44 @@ function useChatActivity(hosts: readonly PluginHostSummary[]) {
   );
 }
 
+const adoPrStatusKey = "ado.prStatus";
 // The PR states that the sidebar shows. open_failing covers failed checks and requested changes.
 type PullRequestState = "draft" | "open" | "open_in_progress" | "open_failing" | "merged" | "closed";
-type WorkspacePullRequest = { state: PullRequestState; label: string };
+type WorkspacePullRequest = { state: PullRequestState; label: string; unresolvedComments?: number };
 type GithubPullRequest = NonNullable<NonNullable<WorkspaceEntry["githubRuntime"]>["pullRequest"]>;
+
+// Reads live Azure DevOps PR status written by paseo-ado into workspace.metadata["ado.prStatus"].
+function adoPullRequestOf(metadata: PluginWorkspaceSnapshot["metadata"]): WorkspacePullRequest | null {
+  const raw = metadata?.[adoPrStatusKey];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const status = raw.status;
+  if (status !== "draft" && status !== "active" && status !== "completed" && status !== "abandoned") return null;
+  const checksStatus = raw.checksStatus === "none" || raw.checksStatus === "running"
+    || raw.checksStatus === "passing" || raw.checksStatus === "failing"
+    ? raw.checksStatus : "none";
+  const state: PullRequestState = status === "completed" ? "merged"
+    : status === "abandoned" ? "closed"
+    : status === "draft" ? "draft"
+    : checksStatus === "failing" ? "open_failing"
+    : checksStatus === "running" ? "open_in_progress"
+    : "open";
+  const unresolvedComments = typeof raw.unresolvedComments === "number"
+    && Number.isFinite(raw.unresolvedComments) && raw.unresolvedComments > 0
+    ? Math.floor(raw.unresolvedComments) : 0;
+  const prLabel = typeof raw.label === "string" && raw.label.trim() ? raw.label.trim()
+    : typeof raw.id === "number" && Number.isFinite(raw.id) ? "!" + raw.id : null;
+  const name = prLabel ? "Pull request " + prLabel : "Pull request";
+  const description = state === "draft" ? "draft"
+    : state === "merged" ? "merged"
+    : state === "closed" ? "abandoned"
+    : state === "open_in_progress" ? "open, checks running"
+    : state === "open_failing" ? "open, checks failing"
+    : "open";
+  const commentsText = unresolvedComments === 1 ? ", 1 unresolved comment"
+    : unresolvedComments > 1 ? ", " + unresolvedComments + " unresolved comments"
+    : "";
+  return { state, label: name + " " + description + commentsText, unresolvedComments };
+}
 
 // Follows the Paseo app: a merged flag or state wins, and a state other than open means closed.
 function pullRequestStateOf(pullRequest: GithubPullRequest): PullRequestState {
@@ -521,16 +555,29 @@ function StatusIcon({ state, colors }: { state: ChatState; colors: Colors }) {
   return <Icon name={name} size={14} color={colors[color]} />;
 }
 
+// Matches paseo-ado's PR colors: muted for draft, success for active, warning while checks run,
+// danger for failing checks or abandoned/closed, and purple (#9270ca) for merged/completed.
 function PullRequestIcon({ state, colors }: { state: PullRequestState; colors: Colors }) {
   const [name, color] = ({
     draft: ["GitPullRequestDraft", colors.foregroundMuted],
     open: ["GitPullRequest", colors.statusSuccess],
-    open_in_progress: ["GitPullRequest", "#469fff"],
+    open_in_progress: ["GitPullRequest", colors.statusWarning],
     open_failing: ["GitPullRequest", colors.statusDanger],
-    merged: ["GitMerge", "#a371f7"],
+    merged: ["GitMerge", "#9270ca"],
     closed: ["GitPullRequestClosed", colors.statusDanger],
   } satisfies Record<PullRequestState, [string, string]>)[state];
   return <Icon name={name} size={14} color={color} />;
+}
+
+function PullRequestBadge({ pullRequest, colors }: { pullRequest: WorkspacePullRequest; colors: Colors }) {
+  const comments = pullRequest.unresolvedComments ?? 0;
+  return <View style={s.prBadge}>
+    <PullRequestIcon state={pullRequest.state} colors={colors} />
+    {comments > 0 && <View style={s.prComments}>
+      <Icon name="MessageSquare" size={11} color={colors.statusWarning} />
+      <Text style={[s.small, s.time, s.prCommentCount, { color: colors.statusWarning }]}>{comments}</Text>
+    </View>}
+  </View>;
 }
 
 function ShortcutBadge({ number, colors }: { number: number; colors: Colors }) {
@@ -617,6 +664,7 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
   const actionHot = actionHover && !actionPending && shortcut === null;
   const actions = kind === "chat" ? "Chat actions" : "Workspace actions";
   const projectName = item.projectDisplayName ?? NO_PROJECT_LABEL;
+  const resolvedPullRequest = adoPullRequestOf(item.metadata) ?? pullRequest;
   return <View ref={cardRef} style={s.card}>
     {attentionColor && <View pointerEvents="none"
       style={[s.rowFill, { backgroundColor: attentionColor, opacity: 0.16 }]} />}
@@ -625,7 +673,7 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
       style={[s.rowFill, { backgroundColor: colors.foreground, opacity: marked ? 0.11 : 0.05 }]} />}
     {selected && <View pointerEvents="none" style={[s.activeBar, { backgroundColor: colors.foreground }]} />}
     <Pressable accessibilityRole="button"
-      accessibilityLabel={[title, select.checked && "Selected", projectName, pin.pinned && "Pinned", provider?.name, status, !working && !snoozed && age, pullRequest?.label, ...details]
+      accessibilityLabel={[title, select.checked && "Selected", projectName, pin.pinned && "Pinned", provider?.name, status, !working && !snoozed && age, resolvedPullRequest?.label, ...details]
         .filter(Boolean).join(", ")}
       accessibilityState={{ selected: marked }}
       onPress={event => {
@@ -643,7 +691,7 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
         <Text numberOfLines={1} style={[s.rowTitle, s.grow, { color: colors.foreground }]}>
           {title}
         </Text>
-        {pullRequest && <PullRequestIcon state={pullRequest.state} colors={colors} />}
+        {resolvedPullRequest && <PullRequestBadge pullRequest={resolvedPullRequest} colors={colors} />}
       </View>
       <View style={[s.line, s.metaLine]}>
         <View style={s.iconSlot}>
@@ -1603,6 +1651,9 @@ const s = StyleSheet.create({
   iconSlot: { width: 14, height: 14, alignItems: "center", justifyContent: "center" },
   // One weight for every state, so the title does not shift when the row opens or its status changes.
   rowTitle: { fontSize: 14, lineHeight: 20, fontWeight: "500" },
+  prBadge: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 },
+  prComments: { flexDirection: "row", alignItems: "center", gap: 2 },
+  prCommentCount: { fontWeight: "600" },
   time: { fontVariant: ["tabular-nums"] },
   workingTime: { minWidth: 24, textAlign: "right" },
   segment: { flexDirection: "row", borderRadius: 7, borderWidth: StyleSheet.hairlineWidth, padding: 2 },
