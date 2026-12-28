@@ -319,14 +319,11 @@ function adoPullRequestOf(metadata: PluginWorkspaceSnapshot["metadata"]): Worksp
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const status = raw.status;
   if (status !== "draft" && status !== "active" && status !== "completed" && status !== "abandoned") return null;
-  const checksStatus = raw.checksStatus === "none" || raw.checksStatus === "running"
-    || raw.checksStatus === "passing" || raw.checksStatus === "failing"
-    ? raw.checksStatus : "none";
   const state: PullRequestState = status === "completed" ? "merged"
     : status === "abandoned" ? "closed"
     : status === "draft" ? "draft"
-    : checksStatus === "failing" ? "open_failing"
-    : checksStatus === "running" ? "open_in_progress"
+    : raw.checksStatus === "failing" ? "open_failing"
+    : raw.checksStatus === "running" ? "open_in_progress"
     : "open";
   const unresolvedComments = typeof raw.unresolvedComments === "number"
     && Number.isFinite(raw.unresolvedComments) && raw.unresolvedComments > 0
