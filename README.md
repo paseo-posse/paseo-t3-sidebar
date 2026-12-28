@@ -14,7 +14,7 @@ Install from this repository with `paseo plugin install git:safouane2de-del/pase
 
 The checkmark settles a chat. Restore it from the Settled section. The Settled list and count follow the project filter.
 
-The Chats list shows every chat, including subagents. Agents started as background agents stay hidden. A settled chat that needs input or has an unread error shows outside Settled until you handle it.
+The Chats list shows every chat, including subagents. Agents started as background agents stay hidden. A settled chat that needs input or has an unread error shows outside Settled until you handle it. A settled chat that starts work moves to Working and is no longer settled. A chat that you settle while it works stays settled until it gets new work, for example a new message or a report from a subagent. If no sidebar is open while a settled chat works, the chat stays settled.
 
 Snooze a chat or workspace from its menu to set it aside until a time: 1 hour, 3 hours, tomorrow at 9 AM, next Monday at 9 AM, or a date and time that you pick. Snoozed rows go to the collapsed Snoozed section above Settled, show when they wake, and come back to the top of the Inbox at that time. The undo button on a snoozed row, or Wake now in its menu, wakes it early. A snoozed chat that needs input or has an unread error shows in the Inbox until you handle it. A snoozed chat that starts work moves to Working, and its snooze ends. Snoozing a workspace snoozes each of its chats that is not settled or working. Settling a chat ends its snooze.
 

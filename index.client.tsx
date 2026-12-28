@@ -22,6 +22,8 @@ import {
 } from "./client/workspace-menu";
 
 const settledKey = "thread-inbox.settled";
+// The run that was in progress when the user settled the chat, as SettledRun. That run does not end the settle.
+const settledRunKey = "thread-inbox.settledRun";
 // The wake time of a snoozed chat, as ISO text. Nothing changes it when the time passes. Each client compares it
 // with its own clock, so clients do not race to clear it.
 const snoozedKey = "thread-inbox.snoozedUntil";
@@ -69,6 +71,31 @@ function storedSettled(agent: PluginAgentSnapshot): boolean {
   return agent.metadata?.[settledKey] === true;
 }
 
+// turnId is null when the sidebar did not know the turn, for example before the host's activity loaded.
+type SettledRun = { turnId: string | null; messageAt: string };
+
+function storedSettledRun(agent: PluginAgentSnapshot): SettledRun | null {
+  const run = agent.metadata?.[settledRunKey];
+  if (!run || typeof run !== "object" || Array.isArray(run) || typeof run.messageAt !== "string") return null;
+  return { turnId: typeof run.turnId === "string" ? run.turnId : null, messageAt: run.messageAt };
+}
+
+// True when a settled chat has new work: a run that started after the settle, or another turn or a new message in the
+// run that the user settled. The status stays "running" when a turn replaces another, and a message that steers the
+// chat keeps the turn, so neither the status nor the turn alone shows new work.
+function hasResumed(agent: PluginAgentSnapshot, { turnId, lastMessageAt }: ChatActivity): boolean {
+  if (!storedSettled(agent) || !isWorking(agent)) return false;
+  const run = storedSettledRun(agent);
+  if (!run) return true;
+  if (turnId !== null && run.turnId !== null && turnId !== run.turnId) return true;
+  return lastMessageAt !== null && Date.parse(lastMessageAt) > Date.parse(run.messageAt);
+}
+
+// A resumed chat is not settled, also before the effect in Inbox clears its stored flag.
+function isSettledChat(agent: PluginAgentSnapshot, activity: ChatActivity, pending: boolean | undefined): boolean {
+  return (pending ?? storedSettled(agent)) && !hasResumed(agent, activity);
+}
+
 function storedPinned(agent: PluginAgentSnapshot): boolean {
   return agent.metadata?.[pinnedKey] === true;
 }
@@ -88,8 +115,8 @@ function isRunning(agent: Pick<PluginAgentSnapshot, "status">) {
   return agent.status === "running" || agent.status === "initializing";
 }
 
-// Only work ends a snooze. The host also reports "initializing" while it loads a chat, for example when the user
-// opens a snoozed chat after a host restart, and that must not clear the wake time.
+// Only work ends a snooze or a settle. The host also reports "initializing" while it loads a chat, for example when
+// the user opens a snoozed chat after a host restart, and that must not clear the wake time or the settle flag.
 function isWorking(agent: Pick<PluginAgentSnapshot, "status">) {
   return agent.status === "running";
 }
@@ -251,9 +278,12 @@ function useHostFeed<Entry, Value>(
   return values;
 }
 
-// What the plugin snapshot of a chat omits. awaitedAgents is the number of agents that the chat waits for.
-type ChatActivity = { pendingPermissions: boolean; awaitedAgents: number };
-const noActivity: ChatActivity = { pendingPermissions: false, awaitedAgents: 0 };
+// What the plugin snapshot of a chat omits. awaitedAgents is the number of agents that the chat waits for. turnId and
+// lastMessageAt are null when no turn runs. lastMessageAt is the time of the chat's last message from a user or agent.
+type ChatActivity = {
+  pendingPermissions: boolean; awaitedAgents: number; turnId: string | null; lastMessageAt: string | null;
+};
+const noActivity: ChatActivity = { pendingPermissions: false, awaitedAgents: 0, turnId: null, lastMessageAt: null };
 
 // waitingOn is the running background work plus the awaited agents. Only the agents count here: background work
 // includes shells such as a dev server, which can run all day. A host that does not send waitingOn counts no agents.
@@ -263,15 +293,18 @@ function chatActivityOf(agent: AgentEntry["agent"]): ChatActivity {
   return {
     pendingPermissions: agent.pendingPermissions.length > 0,
     awaitedAgents: Math.max(0, (agent.waitingOn ?? 0) - backgroundWork),
+    turnId: agent.activeTurn?.turnId ?? null,
+    lastMessageAt: agent.activeTurn ? agent.lastUserMessageAt : null,
   };
 }
 
 function hasActivity(activity: ChatActivity) {
-  return activity.pendingPermissions || activity.awaitedAgents > 0;
+  return activity.pendingPermissions || activity.awaitedAgents > 0 || activity.turnId !== null;
 }
 
 // Paseo's daemon tracks tool/command approval prompts in agent.pendingPermissions without setting
-// agent.attentionReason to "permission", and PluginAgentSnapshot omits pendingPermissions and waitingOn.
+// agent.attentionReason to "permission", and PluginAgentSnapshot omits pendingPermissions, waitingOn,
+// activeTurn, and lastUserMessageAt.
 // The feed maps the id of each host's active agents to their activity. It omits agents that have none.
 const chatActivityFeed: HostFeed<AgentEntry, ReadonlyMap<string, ChatActivity>> = {
   open: client => client.agents.list({
@@ -289,7 +322,8 @@ const chatActivityFeed: HostFeed<AgentEntry, ReadonlyMap<string, ChatActivity>> 
     const agentId = update.kind === "remove" ? update.agentId : update.agent.id;
     const activity = update.kind === "remove" ? noActivity : chatActivityOf(update.agent);
     const previous = current.get(agentId) ?? noActivity;
-    if (activity.pendingPermissions === previous.pendingPermissions && activity.awaitedAgents === previous.awaitedAgents) {
+    if (activity.pendingPermissions === previous.pendingPermissions && activity.awaitedAgents === previous.awaitedAgents
+      && activity.turnId === previous.turnId && activity.lastMessageAt === previous.lastMessageAt) {
       return current;
     }
     const next = new Map(current);
@@ -599,7 +633,7 @@ function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin
   const agent = useAgent(reference);
   if (!agent) return null;
   // An alert can show a settled chat outside Settled, so the action follows the stored flag, not the shelf.
-  const settledFlag = pendingSettled ?? storedSettled(agent);
+  const settledFlag = isSettledChat(agent, activity, pendingSettled);
   // For the same reason, Wake now follows the stored wake time.
   const wakeTime = wakeTimeOf(pendingSnooze !== undefined ? pendingSnooze : storedSnooze(agent));
   const pinned = pendingPin ?? storedPinned(agent);
@@ -930,7 +964,7 @@ function Inbox(view: Props) {
     () => labeledWorkspaces.map(group => group.key).filter(Boolean).sort((left, right) => left.localeCompare(right)),
     [labeledWorkspaces],
   );
-  const isSettled = (agent: PluginAgentSnapshot) => pending.get(agent.ref.key) ?? storedSettled(agent);
+  const isSettled = (agent: PluginAgentSnapshot) => isSettledChat(agent, activityOf(agent), pending.get(agent.ref.key));
   const wakeTime = (agent: PluginAgentSnapshot) => wakeTimeOf(
     pendingSnooze.has(agent.ref.key) ? pendingSnooze.get(agent.ref.key) : storedSnooze(agent),
   );
@@ -1144,8 +1178,18 @@ function Inbox(view: Props) {
   }
 
   // Settle also ends a snooze, so a restored chat returns to the Inbox.
-  const storeSettled = (agent: AgentRef, settled: boolean) =>
-    writeSettled(agent, settled, { [settledKey]: settled || null, ...(settled ? { [snoozedKey]: null } : {}) });
+  const storeSettled = (agent: AgentRef, settled: boolean) => {
+    const running = runningChatGroups.some(group => group.items.some(chat => chat.key === agent.key));
+    const { turnId, lastMessageAt } = activityOf(agent);
+    // When the last message time is not known, a message after now ends the settle.
+    const run: SettledRun | null = settled && running
+      ? { turnId, messageAt: lastMessageAt ?? new Date().toISOString() } : null;
+    return writeSettled(agent, settled, {
+      [settledKey]: settled || null,
+      [settledRunKey]: run,
+      ...(settled ? { [snoozedKey]: null } : {}),
+    });
+  };
   const storeSnooze = (agent: AgentRef, until: Date | null) => {
     const text = until?.toISOString() ?? null;
     return writeSnooze(agent, text, { [snoozedKey]: text });
@@ -1210,6 +1254,14 @@ function Inbox(view: Props) {
       }
     }
   }, [runningSnoozed]);
+
+  // A settled chat that starts work is no longer settled, so it goes to the Inbox when it finishes. As for snooze, each
+  // client clears the stored flag and the writes are the same. A failed clear has no user action to report. It is tried
+  // again only while the chat works, so a chat whose work ends first returns to Settled.
+  const resumedChats = useAgents({ where: agent => hasResumed(agent, activityOf(agent)) });
+  React.useEffect(() => {
+    for (const reference of resumedChats) void storeSettled(reference, false).catch(() => {});
+  }, [resumedChats]);
 
   const pinChat: PinChat = async (agent, pinned, title) => {
     setError("");
