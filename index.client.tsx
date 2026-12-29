@@ -35,7 +35,8 @@ const MIN_SECTION_HEIGHT = 56;
 // The largest share of the sections area that a desktop drawer takes before the user resizes it.
 const AUTO_SECTION_SHARE = 0.35;
 type Props = PluginSidebarViewProps;
-type Colors = Props["theme"]["colors"];
+type Theme = Props["theme"];
+type Colors = Theme["colors"];
 // Workspaces without a project have project === null; group them under an empty key that never matches a ProjectRef key.
 const noProjectKey = "";
 const shelfOrder = ["inbox", "working", "snoozed", "settled"] as const;
@@ -557,7 +558,7 @@ function SectionResizeHandle({ label, colors, onStart, onMove, onEnd, onReset, o
 
 // The live working duration. The leading status icon shows the spinner. It shows one unit, like formatAge, so the
 // text stays short. The minimum width fits "59m", so the project line does not shift while the time counts up.
-function WorkingTime({ since }: { since: string | null }) {
+function WorkingTime({ since, theme }: { since: string | null; theme: Theme }) {
   const [mounted] = React.useState(Date.now);
   const [now, setNow] = React.useState(Date.now);
   React.useEffect(() => {
@@ -568,10 +569,13 @@ function WorkingTime({ since }: { since: string | null }) {
   const seconds = Math.max(0, Math.floor((now - (Number.isFinite(start) ? start : mounted)) / 1000));
   const duration = seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m"
     : Math.floor(seconds / 3600) + "h";
-  return <Text style={[s.small, s.time, s.workingTime, { color: workingColor, fontWeight: "600" }]}>{duration}</Text>;
+  return <Text style={[s.small, s.time, s.workingTime, { color: workingColor(theme), fontWeight: "600" }]}>{duration}</Text>;
 }
 
-const workingColor = "#469fff";
+// The light blue is darker, so that small text stays readable. Paseo before 0.23 does not report the appearance.
+function workingColor(theme: Theme): string {
+  return theme.appearance === "light" ? "#1769bd" : "#469fff";
+}
 
 const statusIcons = {
   needsInput: ["CircleHelp", "statusWarning"],
@@ -582,20 +586,21 @@ const statusIcons = {
   settled: ["CircleCheck", "foregroundMuted"],
 } as const satisfies Record<Exclude<ChatState, "working" | "waiting">, readonly [string, keyof Colors]>;
 
-function StatusIcon({ state, colors }: { state: ChatState; colors: Colors }) {
-  if (state === "working") return <ActivityIndicator size={13} color={workingColor} />;
-  if (state === "waiting") return <Icon name="Hourglass" size={14} color={workingColor} />;
+function StatusIcon({ state, theme }: { state: ChatState; theme: Theme }) {
+  if (state === "working") return <ActivityIndicator size={13} color={workingColor(theme)} />;
+  if (state === "waiting") return <Icon name="Hourglass" size={14} color={workingColor(theme)} />;
   const [name, color] = statusIcons[state];
-  return <Icon name={name} size={14} color={colors[color]} />;
+  return <Icon name={name} size={14} color={theme.colors[color]} />;
 }
 
-// Matches paseo-ado's PR colors: muted for draft, success for active, warning while checks run,
-// danger for failing checks or abandoned/closed, and purple (#9270ca) for merged/completed.
-function PullRequestIcon({ state, colors }: { state: PullRequestState; colors: Colors }) {
+// Muted for draft, success for active, the working blue while checks run, danger for failing checks
+// or abandoned/closed, and paseo-ado's purple (#9270ca) for merged/completed.
+function PullRequestIcon({ state, theme }: { state: PullRequestState; theme: Theme }) {
+  const { colors } = theme;
   const [name, color] = ({
     draft: ["GitPullRequestDraft", colors.foregroundMuted],
     open: ["GitPullRequest", colors.statusSuccess],
-    open_in_progress: ["GitPullRequest", colors.statusWarning],
+    open_in_progress: ["GitPullRequest", workingColor(theme)],
     open_failing: ["GitPullRequest", colors.statusDanger],
     merged: ["GitMerge", "#9270ca"],
     closed: ["GitPullRequestClosed", colors.statusDanger],
@@ -603,10 +608,11 @@ function PullRequestIcon({ state, colors }: { state: PullRequestState; colors: C
   return <Icon name={name} size={14} color={color} />;
 }
 
-function PullRequestBadge({ pullRequest, colors }: { pullRequest: WorkspacePullRequest; colors: Colors }) {
+function PullRequestBadge({ pullRequest, theme }: { pullRequest: WorkspacePullRequest; theme: Theme }) {
+  const { colors } = theme;
   const comments = pullRequest.unresolvedComments ?? 0;
   return <View style={s.prBadge}>
-    <PullRequestIcon state={pullRequest.state} colors={colors} />
+    <PullRequestIcon state={pullRequest.state} theme={theme} />
     {comments > 0 && <View style={s.prComments}>
       <Icon name="MessageSquare" size={11} color={colors.statusWarning} />
       <Text style={[s.small, s.time, s.prCommentCount, { color: colors.statusWarning }]}>{comments}</Text>
@@ -721,7 +727,7 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
       onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
       style={[s.rowBody, compact && s.rowBodyCompact, muted && s.settledMuted]}>
       <View style={s.line}>
-        <View style={s.iconSlot}><StatusIcon state={state} colors={colors} /></View>
+        <View style={s.iconSlot}><StatusIcon state={state} theme={view.theme} /></View>
         <Text numberOfLines={1} style={[s.rowTitle, s.grow, { color: colors.foreground }]}>
           {title}
         </Text>
@@ -731,9 +737,9 @@ function SidebarRow({ kind, workspace, item, state, awaitedAgents, title, select
           <ProjectIconOrFolder project={item.project} size={14} color={colors.foregroundMuted} />
         </View>
         <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{projectName}</Text>
-        {resolvedPullRequest && <PullRequestBadge pullRequest={resolvedPullRequest} colors={colors} />}
+        {resolvedPullRequest && <PullRequestBadge pullRequest={resolvedPullRequest} theme={view.theme} />}
         {provider && <ProviderIcon provider={provider.name} hostId={provider.hostId} size={13} color={colors.foregroundMuted} />}
-        {working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} />
+        {working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} theme={view.theme} />
           : <Text style={[s.small, s.time, { color: colors.foregroundMuted }]}>{age}</Text>}
       </View>
     </Pressable>
