@@ -589,13 +589,13 @@ function StatusIcon({ state, colors }: { state: ChatState; colors: Colors }) {
   return <Icon name={name} size={14} color={colors[color]} />;
 }
 
-// Matches paseo-ado's PR colors: muted for draft, success for active, warning while checks run,
-// danger for failing checks or abandoned/closed, and purple (#9270ca) for merged/completed.
+// Muted for draft, success for active, the working blue while checks run, danger for failing checks
+// or abandoned/closed, and paseo-ado's purple (#9270ca) for merged/completed.
 function PullRequestIcon({ state, colors }: { state: PullRequestState; colors: Colors }) {
   const [name, color] = ({
     draft: ["GitPullRequestDraft", colors.foregroundMuted],
     open: ["GitPullRequest", colors.statusSuccess],
-    open_in_progress: ["GitPullRequest", colors.statusWarning],
+    open_in_progress: ["GitPullRequest", workingColor],
     open_failing: ["GitPullRequest", colors.statusDanger],
     merged: ["GitMerge", "#9270ca"],
     closed: ["GitPullRequestClosed", colors.statusDanger],
