@@ -1184,18 +1184,18 @@ function Inbox(view: Props) {
   }
 
   // A background shell or monitor that ends starts a new turn, which would end the settle. So settle stops them.
-  // The caller does not wait for this: a host can take 15 seconds to confirm a stop, and the chat is already settled.
   const stopBackgroundShells = async (agent: AgentRef) => {
-    try {
-      const { backgroundWork } = paseo.agents.ref(agent);
-      const shells = (await backgroundWork.list()).filter(item => item.canStop && !isHostAutomation(item));
-      const results = await Promise.allSettled(shells.map(item => backgroundWork.stop(item)));
-      const failure = results.find(result => result.status === "rejected");
-      if (failure) throw failure.reason;
-    } catch (cause) {
-      setError("Settled, but could not stop all background processes. " + (cause instanceof Error ? cause.message : String(cause)));
-    }
+    const { backgroundWork } = paseo.agents.ref(agent);
+    const shells = (await backgroundWork.list()).filter(item => item.canStop && !isHostAutomation(item));
+    const results = await Promise.allSettled(shells.map(item => backgroundWork.stop(item)));
+    const failure = results.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
   };
+  // The host rejects a list request for a chat without background work, so only these chats are asked.
+  const backgroundWorkByTitle = useAgents({
+    where: agent => agent.backgroundWork.count > 0,
+    groupBy: agent => agent.title || "Untitled thread",
+  });
 
   // Settle also ends a snooze, so a restored chat returns to the Inbox.
   const storeSettled = async (agent: AgentRef, settled: boolean) => {
@@ -1209,7 +1209,13 @@ function Inbox(view: Props) {
       [settledRunKey]: run,
       ...(settled ? { [snoozedKey]: null } : {}),
     });
-    if (stored && settled) void stopBackgroundShells(agent);
+    // A running turn can still use its shells, so lateShellChats stops them when the turn ends. The caller does not wait
+    // for a stop: a host can take 15 seconds to confirm it, and the chat is already settled.
+    const withWork = backgroundWorkByTitle.find(group => group.items.some(chat => chat.key === agent.key));
+    if (stored && settled && !running && withWork) {
+      void stopBackgroundShells(agent).catch(cause => setError("Settled " + withWork.key +
+        ", but could not stop all of its background processes. " + (cause instanceof Error ? cause.message : String(cause))));
+    }
     return stored;
   };
   const storeSnooze = (agent: AgentRef, until: Date | null) => {
@@ -1284,6 +1290,15 @@ function Inbox(view: Props) {
   React.useEffect(() => {
     for (const reference of resumedChats) void storeSettled(reference, false).catch(() => {});
   }, [resumedChats]);
+
+  // A chat that the user settled while it ran keeps its shells until the turn ends, also the ones that it starts after
+  // the settle. Each client then stops them. A stop that another client already made fails, so failures are not shown.
+  const lateShellChats = useAgents({
+    where: agent => storedSettled(agent) && storedSettledRun(agent) !== null && !isRunning(agent) && agent.backgroundWork.count > 0,
+  });
+  React.useEffect(() => {
+    for (const reference of lateShellChats) void stopBackgroundShells(reference).catch(() => {});
+  }, [lateShellChats]);
 
   const pinChat: PinChat = async (agent, pinned, title) => {
     setError("");
