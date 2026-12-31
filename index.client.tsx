@@ -27,6 +27,8 @@ const settledRunKey = "thread-inbox.settledRun";
 // The wake time of a snoozed chat, as ISO text. Nothing changes it when the time passes. Each client compares it
 // with its own clock, so clients do not race to clear it.
 const snoozedKey = "thread-inbox.snoozedUntil";
+// The ids of the alerts that the chat had when the user snoozed it, from ChatActivity. They stay snoozed with the chat.
+const snoozedAlertsKey = "thread-inbox.snoozedAlerts";
 // A chat's own pin. It orders Chats mode, and the workspace pin orders Workspaces mode.
 const pinnedKey = "thread-inbox.pinned";
 // setTimeout overflows above this delay (about 24.8 days).
@@ -54,7 +56,7 @@ type Snooze = (reference: AgentRef, until: Date | null, title: string | null) =>
 // A waiting chat has ended its turn, and waits for other agents to report back.
 const chatStates = ["needsInput", "failed", "working", "waiting", "done", "idle", "snoozed", "settled"] as const;
 type ChatState = typeof chatStates[number];
-// snoozable is false for a settled or running chat. snoozedUntil is the stored wake time, also after it passed.
+// snoozable is false for a settled or busy chat. snoozedUntil is the stored wake time, also after it passed.
 type WorkspaceChat = {
   reference: AgentRef; state: ChatState; settled: boolean; snoozable: boolean; snoozedUntil: number | null; awaitedAgents: number;
 };
@@ -106,12 +108,16 @@ function storedSnooze(agent: PluginAgentSnapshot): string | null {
   return typeof value === "string" ? value : null;
 }
 
+function storedSnoozedAlerts(agent: PluginAgentSnapshot): readonly unknown[] {
+  const value = agent.metadata?.[snoozedAlertsKey];
+  return Array.isArray(value) ? value : [];
+}
+
 function wakeTimeOf(text: string | null | undefined): number | null {
   const time = Date.parse(text ?? "");
   return Number.isFinite(time) ? time : null;
 }
 
-// The menu does not offer Snooze for a chat that starts or does work.
 function isRunning(agent: Pick<PluginAgentSnapshot, "status">) {
   return agent.status === "running" || agent.status === "initializing";
 }
@@ -120,6 +126,25 @@ function isRunning(agent: Pick<PluginAgentSnapshot, "status">) {
 // the user opens a snoozed chat after a host restart, and that must not clear the wake time or the settle flag.
 function isWorking(agent: Pick<PluginAgentSnapshot, "status">) {
   return agent.status === "running";
+}
+
+// The menu does not offer Snooze for a busy chat. A chat that waits for input keeps the status "running", but it does no
+// work until the user answers, so it is not busy.
+function isBusy(agent: PluginAgentSnapshot, activity: ChatActivity) {
+  return isRunning(agent) && !isWaitingForInput(agent, activity.pendingPermissions);
+}
+
+// A chat that was snoozed with an open request looks like a working chat until its host's activity loads, so its snooze
+// does not end before that.
+function hasWorkEndedSnooze(agent: PluginAgentSnapshot, activity: ChatActivity) {
+  return isWorking(agent) && isBusy(agent, activity) && (activity.loaded || storedSnoozedAlerts(agent).length === 0);
+}
+
+// True when the chat has an alert that it did not have when the user snoozed it.
+function hasNewAlert(agent: PluginAgentSnapshot, activity: ChatActivity) {
+  if (!hasAlert(agent, activity)) return false;
+  const snoozed = storedSnoozedAlerts(agent);
+  return snoozed.length === 0 || activity.alertIds.some(id => !snoozed.includes(id));
 }
 
 // Heartbeats and pull request watches are in a chat's background work too, but the host owns them and a stop deletes
@@ -287,26 +312,34 @@ function useHostFeed<Entry, Value>(
 
 // What the plugin snapshot of a chat omits. awaitedAgents is the number of agents that the chat waits for. turnId and
 // lastMessageAt are null when no turn runs. lastMessageAt is the time of the chat's last message from a user or agent.
+// alertIds identifies the open requests and the unread error of the chat. loaded is false until the host's activity loads.
 type ChatActivity = {
-  pendingPermissions: boolean; awaitedAgents: number; turnId: string | null; lastMessageAt: string | null;
+  pendingPermissions: boolean; alertIds: readonly string[]; awaitedAgents: number;
+  turnId: string | null; lastMessageAt: string | null; loaded: boolean;
 };
-const noActivity: ChatActivity = { pendingPermissions: false, awaitedAgents: 0, turnId: null, lastMessageAt: null };
+const noActivity: ChatActivity = {
+  pendingPermissions: false, alertIds: [], awaitedAgents: 0, turnId: null, lastMessageAt: null, loaded: true,
+};
+const unloadedActivity: ChatActivity = { ...noActivity, loaded: false };
 
 // waitingOn is the running background work plus the awaited agents. Only the agents count here: background work
 // includes shells such as a dev server, which can run all day. A host that does not send waitingOn counts no agents.
 function chatActivityOf(agent: AgentEntry["agent"]): ChatActivity {
   if (agent.archivedAt) return noActivity;
   const backgroundWork = agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0;
+  const unreadAlert = agent.requiresAttention && agent.attentionReason !== "finished" ? agent.attentionTimestamp : null;
   return {
     pendingPermissions: agent.pendingPermissions.length > 0,
+    alertIds: [...agent.pendingPermissions.map(request => request.id), ...(unreadAlert ? [unreadAlert] : [])],
     awaitedAgents: Math.max(0, (agent.waitingOn ?? 0) - backgroundWork),
     turnId: agent.activeTurn?.turnId ?? null,
     lastMessageAt: agent.activeTurn ? agent.lastUserMessageAt : null,
+    loaded: true,
   };
 }
 
 function hasActivity(activity: ChatActivity) {
-  return activity.pendingPermissions || activity.awaitedAgents > 0 || activity.turnId !== null;
+  return activity.alertIds.length > 0 || activity.awaitedAgents > 0 || activity.turnId !== null;
 }
 
 // Paseo's daemon tracks tool/command approval prompts in agent.pendingPermissions without setting
@@ -329,7 +362,8 @@ const chatActivityFeed: HostFeed<AgentEntry, ReadonlyMap<string, ChatActivity>> 
     const agentId = update.kind === "remove" ? update.agentId : update.agent.id;
     const activity = update.kind === "remove" ? noActivity : chatActivityOf(update.agent);
     const previous = current.get(agentId) ?? noActivity;
-    if (activity.pendingPermissions === previous.pendingPermissions && activity.awaitedAgents === previous.awaitedAgents
+    if (activity.alertIds.join("\u0000") === previous.alertIds.join("\u0000") && activity.pendingPermissions === previous.pendingPermissions
+      && activity.awaitedAgents === previous.awaitedAgents
       && activity.turnId === previous.turnId && activity.lastMessageAt === previous.lastMessageAt) {
       return current;
     }
@@ -343,7 +377,10 @@ const chatActivityFeed: HostFeed<AgentEntry, ReadonlyMap<string, ChatActivity>> 
 function useChatActivity(hosts: readonly PluginHostSummary[]) {
   const activityByHost = useHostFeed(hosts, chatActivityFeed);
   return React.useCallback(
-    (agent: Pick<AgentRef, "hostId" | "id">) => activityByHost.get(agent.hostId)?.get(agent.id) ?? noActivity,
+    (agent: Pick<AgentRef, "hostId" | "id">) => {
+      const activity = activityByHost.get(agent.hostId);
+      return activity ? activity.get(agent.id) ?? noActivity : unloadedActivity;
+    },
     [activityByHost],
   );
 }
@@ -457,6 +494,11 @@ function isWaitingForInput(
     && agent.requiresAttention
     && agent.attentionReason !== "finished"
     && agent.attentionReason !== "error";
+}
+
+function hasAlert(agent: PluginAgentSnapshot, activity: ChatActivity) {
+  return isWaitingForInput(agent, activity.pendingPermissions)
+    || (agent.requiresAttention && agent.attentionReason === "error");
 }
 
 // A chat's state when it is not on the Settled shelf. Inbox sorts by it, and ThreadRow shows it.
@@ -654,8 +696,8 @@ function ThreadRow({ reference, shelf, pendingSettled, pendingSnooze, pendingPin
     state={shelf === "settled" || shelf === "snoozed" ? shelf : activeChatState(agent, activity)} awaitedAgents={activity.awaitedAgents}
     pending={pendingSettled !== undefined} settledFlag={settledFlag} change={change} select={select} shortcut={shortcut} view={view} snooze={{
       until: wakeTime !== null && wakeTime > now ? wakeTime : null,
-      // Work ends a snooze at once, so Snooze is not offered for a running chat.
-      available: !settledFlag && !isRunning(agent),
+      // Work ends a snooze at once, so Snooze is not offered for a busy chat.
+      available: !settledFlag && !isBusy(agent, activity),
       pending: pendingSnooze !== undefined,
       run: until => void snooze(reference, until, title),
     }}
@@ -982,16 +1024,19 @@ function Inbox(view: Props) {
   );
   const needsInput = (agent: PluginAgentSnapshot) =>
     isWaitingForInput(agent, activityOf(agent).pendingPermissions);
-  const hasAlert = (agent: PluginAgentSnapshot) =>
-    needsInput(agent) || (agent.requiresAttention && agent.attentionReason === "error");
   // A chat that needs input or has an unread error stays out of the collapsed Settled shelf, so a settled chat
   // (for example a subagent settled with its workspace) cannot hide a request. The stored settle flag does not change.
   const onSettledShelf = (agent: PluginAgentSnapshot) =>
-    isSettled(agent) && !hasAlert(agent);
-  // For the same reason, an alert shows a snoozed chat in the Inbox, and the stored wake time stays. Work also ends
-  // the snooze: the chat shows in Working at once, and the effect below clears its wake time.
-  const onSnoozedShelf = (agent: PluginAgentSnapshot) =>
-    (wakeTime(agent) ?? 0) > now && !isWorking(agent) && !hasAlert(agent);
+    isSettled(agent) && !hasAlert(agent, activityOf(agent));
+  // For the same reason, a new alert shows a snoozed chat in the Inbox, and the stored wake time stays. An alert that
+  // the chat had when the user snoozed it does not. While the snooze write is pending, the stored alerts are old, so
+  // each alert counts as snoozed. Work also ends the snooze: the chat shows in Working at once, and the effect below
+  // clears its wake time.
+  const onSnoozedShelf = (agent: PluginAgentSnapshot) => {
+    const activity = activityOf(agent);
+    return (wakeTime(agent) ?? 0) > now && !hasWorkEndedSnooze(agent, activity)
+      && (pendingSnooze.has(agent.ref.key) || !hasNewAlert(agent, activity));
+  };
   // Paseo reports a workspace as running also while only a provider's own subagent works, for example a Claude review
   // after the main turn ended. No chat runs then, so these are the running workspaces without a running chat. A
   // background shell or a workspace script, such as a dev server, does not make a workspace running.
@@ -1085,13 +1130,13 @@ function Inbox(view: Props) {
     },
     groupBy: shelfOfChat,
   });
-  // useAgents returns refs, so the group key carries each chat's state, its settle flag, whether it runs, its wake
+  // useAgents returns refs, so the group key carries each chat's state, its settle flag, whether it is busy, its wake
   // time, and the number of agents that it waits for.
   const chatStateGroups = useAgents({
     // Chats mode does not use these groups, so skip the work there.
     where: agent => mode === "workspaces" && onShelves(agent),
     groupBy: agent => [
-      chatState(agent), Number(isSettled(agent)), Number(isRunning(agent)),
+      chatState(agent), Number(isSettled(agent)), Number(isBusy(agent, activityOf(agent))),
       wakeTime(agent) ?? "", activityOf(agent).awaitedAgents,
     ].join("\u0000"),
   });
@@ -1115,12 +1160,12 @@ function Inbox(view: Props) {
     }
     const chatInfo = new Map<string, Omit<WorkspaceChat, "reference">>();
     for (const group of chatStateGroups) {
-      const [stateText, settledText, runningText, wakeText, awaitedText] = group.key.split("\u0000");
+      const [stateText, settledText, busyText, wakeText, awaitedText] = group.key.split("\u0000");
       const state = chatStates.find(entry => entry === stateText);
       if (!state) continue;
       const settled = settledText === "1";
       const info = {
-        state, settled, snoozable: !settled && runningText !== "1", snoozedUntil: wakeText ? Number(wakeText) : null,
+        state, settled, snoozable: !settled && busyText !== "1", snoozedUntil: wakeText ? Number(wakeText) : null,
         awaitedAgents: Number(awaitedText),
       };
       for (const chat of group.items) chatInfo.set(chat.key, info);
@@ -1213,7 +1258,7 @@ function Inbox(view: Props) {
     const stored = await writeSettled(agent, settled, {
       [settledKey]: settled || null,
       [settledRunKey]: run,
-      ...(settled ? { [snoozedKey]: null } : {}),
+      ...(settled ? { [snoozedKey]: null, [snoozedAlertsKey]: null } : {}),
     });
     // A running turn can still use its shells, so lateShellChats stops them when the turn ends. The caller does not wait
     // for a stop: a host can take 15 seconds to confirm it, and the chat is already settled.
@@ -1226,7 +1271,11 @@ function Inbox(view: Props) {
   };
   const storeSnooze = (agent: AgentRef, until: Date | null) => {
     const text = until?.toISOString() ?? null;
-    return writeSnooze(agent, text, { [snoozedKey]: text });
+    const { alertIds } = activityOf(agent);
+    return writeSnooze(agent, text, {
+      [snoozedKey]: text,
+      [snoozedAlertsKey]: until && alertIds.length > 0 ? [...alertIds] : null,
+    });
   };
   const storePinned = (agent: AgentRef, pinned: boolean) => writePinned(agent, pinned, { [pinnedKey]: pinned || null });
 
@@ -1263,7 +1312,7 @@ function Inbox(view: Props) {
     }
   };
 
-  // Snooze sets the wake time on each chat that is not settled or running. Wake clears it on each snoozed chat.
+  // Snooze sets the wake time on each chat that is not settled or busy. Wake clears it on each snoozed chat.
   const snoozeWorkspace = async (row: WorkspaceRow, until: Date | null, title: string) => {
     const chats = row.chats.filter(chat => until ? chat.snoozable : chat.snoozedUntil !== null && chat.snoozedUntil > now);
     const results = await Promise.all(chats.map(chat => snooze(chat.reference, until, title)));
@@ -1274,7 +1323,7 @@ function Inbox(view: Props) {
   // the same, so clients that race do no harm. The group key is the stored wake time, so a failed clear is not
   // tried again in a loop. It is tried again when the wake time changes or the client reloads.
   const runningSnoozed = useAgents({
-    where: agent => isWorking(agent) && !pendingSnooze.has(agent.ref.key) && (wakeTimeOf(storedSnooze(agent)) ?? 0) > now,
+    where: agent => hasWorkEndedSnooze(agent, activityOf(agent)) && !pendingSnooze.has(agent.ref.key) && (wakeTimeOf(storedSnooze(agent)) ?? 0) > now,
     groupBy: agent => storedSnooze(agent) ?? "",
   });
   const clearedSnoozes = React.useRef(new Set<string>());
@@ -1352,12 +1401,12 @@ function Inbox(view: Props) {
   const selectedChats = useAgents({
     where: agent => selection !== null && selection.keys.has(rowKeyOf(agent)) && onShelves(agent),
     groupBy: agent => [
-      rowKeyOf(agent), Number(isSettled(agent)), Number(isRunning(agent)), Number(isPinned(agent)), wakeTime(agent) ?? "",
+      rowKeyOf(agent), Number(isSettled(agent)), Number(isBusy(agent, activityOf(agent))), Number(isPinned(agent)), wakeTime(agent) ?? "",
     ].join("\u0000"),
   }).flatMap(group => {
-    const [row, settled, running, pinned, wake] = group.key.split("\u0000");
+    const [row, settled, busy, pinned, wake] = group.key.split("\u0000");
     return group.items.map(reference => ({
-      reference, row, settled: settled === "1", running: running === "1", pinned: pinned === "1",
+      reference, row, settled: settled === "1", busy: busy === "1", pinned: pinned === "1",
       snoozedUntil: wake && Number(wake) > now ? Number(wake) : null,
     }));
   });
@@ -1400,7 +1449,7 @@ function Inbox(view: Props) {
   // A working row does not offer Snooze, also when some of its chats are idle. A waiting row does.
   const workingRows = new Set(mode === "workspaces" ? workspaceShelves.working
     .filter(row => row.state === "working").map(row => row.reference.key) : []);
-  const snoozableChats = selectedChats.filter(chat => !chat.settled && !chat.running && !workingRows.has(chat.row));
+  const snoozableChats = selectedChats.filter(chat => !chat.settled && !chat.busy && !workingRows.has(chat.row));
   const snoozedChats = selectedChats.filter(chat => chat.snoozedUntil !== null);
   const snoozeSelected = (until: Date | null) => runSelected(until ? "snooze" : "wake", "chats",
     (until ? snoozableChats : snoozedChats).map(chat => ({ row: chat.row, run: () => storeSnooze(chat.reference, until) })));
